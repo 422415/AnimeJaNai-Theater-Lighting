@@ -1,3 +1,25 @@
+# Theater Lighting 0.2.3 release
+
+Tested `theater-lighting-0.2.3.ajnaddon` with SHA-256 `474bf35f9d51179eb45102a25e80676e747f628b9030b61e15dad0f67b9aed19`. Built with the official AnimeJaNai 3.13.0 Windows host and Javy 9.1.0.
+
+- All 62 JavaScript checks passed. Coverage includes black bars through seeks and black frames, setup retry limits, the pause message, short and extended sampler closure and high-rate whole-frame reads.
+- The 96×54 synthetic seek reproduction used either 12 dark columns per side or seven dark rows above and below a steady gray picture. The maximum drop in linear output after the seek fell from 23% in 0.2.2 to 0% in both 0.2.3 cases, rounded to the nearest percent.
+- WebAssembly matched Node on 14 inputs. The sandboxed API 1.12 probe passed mask transport, fade, floor, brightness, unsubscribe and worker restart checks.
+- All six mpv.net playback windows kept 3840×2160 upscaling active at a requested sampling rate of 30. With the [paired CUDA observers](https://github.com/the-database/animejanai-inference/commit/5bd9ff3bb7bc4952a428f6bfa18d7f43ae9277ec), the first three windows used background masking on NV12, P010 and NV12. The fourth used whole-frame P010. Each window returned 16 distinct sample IDs in 16 status polls. On stock DirectML with whole-frame sampling, NV12 returned 16 distinct IDs and P010 returned 14. Status polling verifies continued updates, not capture throughput.
+
+## Whole-frame timing at high settings
+
+Three trials per build and setting used the same Windows host, changing synthetic source and one Hyperk receiver on loopback. Each trial measured about 4.5 seconds. Each packet represents one output update. Ranges show the lowest and highest trial results.
+
+| Version | Target samples/s | Reads per trial | Packets per trial | Median packet gap | 95th percentile gap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.2.2 | 23 | 96–98 | 96–97 | 46.4–46.6 ms | 47.8–48.0 ms |
+| 0.2.3 | 23 | 103–104 | 144–145 | 31.1 ms | 43.0–43.5 ms |
+| 0.2.2 | 30 | 96–97 | 96–97 | 46.4–46.7 ms | 48.0–48.3 ms |
+| 0.2.3 | 30 | 133–135 | 144 | 31.0–31.1 ms | 41.3–42.7 ms |
+
+At the 30 target, 0.2.3 averaged 29.7 reads and 31.9 output packets per second. The faster timer applies to whole-frame capture. Masked sampling retains the host's 30-sample maximum and its previous timer behavior. Physical output was disabled during player tests. Controller relay behavior, Wi-Fi reliability and visible wall brightness still require a hardware test.
+
 # Theater Lighting 0.2.2 release
 
 The tested `theater-lighting-0.2.2.ajnaddon` has SHA-256 `3f5742ae9435b5361317874c3e27a87b47e5ec8f9fbce720039a3e0fc2032042`. Built with the official AnimeJaNai 3.13.0 Windows host and Javy 9.1.0.

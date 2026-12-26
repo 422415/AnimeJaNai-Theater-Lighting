@@ -1,4 +1,4 @@
-# Theater Lighting 0.2.2 settings
+# Theater Lighting 0.2.3 settings
 
 Changes take effect after Save settings. Connect approves one light at a time. Keep saved data when updating and reconnect both controllers. Start the addon after Connect to resume immediately. If it was following before the connection changed, it can also resume when the next player opens. An explicit Stop stays in effect until you choose Follow playback or Start.
 
@@ -112,13 +112,13 @@ Default 1 · Range 1 to 4
 
 ### Hold paused color (seconds)
 
-Set 0 to keep the last color while the player is open. A positive value stops streaming after this many seconds without a new frame. The lights then return to firmware standby after its stream timeout. A new frame resumes lighting automatically.
+Stop sending after this many seconds without a new frame. Use 0 to hold a paused picture indefinitely. Values between 0 and 2 use 2 seconds. In background mode, a closed video releases the lights after at most 15 seconds even at 0. Firmware standby follows the stream timeout. A new frame resumes lighting.
 
-Default 0 · Range 0 to 3600
+Default 60 · Range 0 to 3600
 
 ### Analysis samples per second
 
-Raise the sampling limit for faster detection at higher GPU cost. Lower it to reduce analysis work. Mask sampling slows down under load and gradually recovers when capacity returns. Status displays the requested and active limits. Video FPS, RIFE and refresh rate stay unchanged.
+Raise the analysis limit for quicker reactions or lower it to reduce work. At 23–30 in whole-frame mode, the player can capture up to 40 frames per second so the addon can sample on time. Background masking slows down under load and recovers gradually. The active limit in Status is a target. Playback FPS, RIFE and refresh rate stay unchanged.
 
 Default 12 · Range 5 to 30
 
@@ -138,7 +138,7 @@ Default 2.2 · Range 1 to 3
 
 ### Follow playback
 
-Resume analysis after Stop, retry an unavailable source or end a light test early. During a test, the current video color returns if available. Enable Send colors to the lights for physical output.
+Resume analysis, retry setup after three failed attempts or end a light test early. During a test, the current video color returns if available. Enable Send colors to the lights for physical output.
 
 ### Stop sending and analysis
 

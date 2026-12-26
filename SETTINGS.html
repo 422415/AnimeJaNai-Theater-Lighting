@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Theater Lighting 0.2.2 settings</title>
+<title>Theater Lighting 0.2.3 settings</title>
 <style>
 :root{color-scheme:dark}
 body{margin:0;background:#12171e;color:#e2e8ef;font:16px/1.6 system-ui,sans-serif}
@@ -15,7 +15,7 @@ small{font-size:.89rem;color:#9db4cb}
 header{padding:4px 20px;background:#1b2530;border-radius:12px}
 </style>
 <main id="top">
-<small>AnimeJaNai addon · Version 0.2.2</small>
+<small>AnimeJaNai addon · Version 0.2.3</small>
 <h1>Theater Lighting settings</h1>
 <header><p>Changes take effect after Save settings. Connect approves one light at a time. Keep saved data when updating and reconnect both controllers. Start the addon after Connect to resume immediately. If it was following before the connection changed, it can also resume when the next player opens. An explicit Stop stays in effect until you choose Follow playback or Start.</p>
 <p>On Windows 3.13.0 with the native CUDA lighting patch, RTX 30 and newer GPUs can use either mode without TensorRT. Background needs the approved ONNX model. Whole-frame needs no model. Stock 3.13.0 supports DirectML whole-frame.</p>
@@ -67,10 +67,10 @@ header{padding:4px 20px;background:#1b2530;border-radius:12px}
 <section id="advanced"><h2>Advanced</h2>
 <article><h3>Player to follow</h3><small>Default 1 · Range 1 to 4</small>
 <p>Select the player to follow by its position in the attached-player list. Use 1 for a single player. Changing this restarts observation for the chosen entry. Fractions round to the nearest whole number.</p></article>
-<article><h3>Hold paused color (seconds)</h3><small>Default 0 · Range 0 to 3600</small>
-<p>Set 0 to keep the last color while the player is open. A positive value stops streaming after this many seconds without a new frame. The lights then return to firmware standby after its stream timeout. A new frame resumes lighting automatically.</p></article>
+<article><h3>Hold paused color (seconds)</h3><small>Default 60 · Range 0 to 3600</small>
+<p>Stop sending after this many seconds without a new frame. Use 0 to hold a paused picture indefinitely. Values between 0 and 2 use 2 seconds. In background mode, a closed video releases the lights after at most 15 seconds even at 0. Firmware standby follows the stream timeout. A new frame resumes lighting.</p></article>
 <article><h3>Analysis samples per second</h3><small>Default 12 · Range 5 to 30</small>
-<p>Raise the sampling limit for faster detection at higher GPU cost. Lower it to reduce analysis work. Mask sampling slows down under load and gradually recovers when capacity returns. Status displays the requested and active limits. Video FPS, RIFE and refresh rate stay unchanged.</p></article>
+<p>Raise the analysis limit for quicker reactions or lower it to reduce work. At 23–30 in whole-frame mode, the player can capture up to 40 frames per second so the addon can sample on time. Background masking slows down under load and recovers gradually. The active limit in Status is a target. Playback FPS, RIFE and refresh rate stay unchanged.</p></article>
 <article><h3>Shadow brightness response</h3><small>Default 1 · Range 0.6 to 1.5</small>
 <p>Use 1 for normal scene brightness. Below 1 lifts shadows and reduces contrast. Above 1 deepens shadows and increases contrast. For an overall level change, use Playback brightness. For black scenes, use Dark-scene minimum.</p></article>
 <article><h3>Firmware gamma matching</h3><small>Default 2.2 · Range 1 to 3</small>
@@ -78,7 +78,7 @@ header{padding:4px 20px;background:#1b2530;border-radius:12px}
 <a href="#top">Back to top</a></section>
 <section id="action-buttons"><h2>Action buttons</h2>
 <article><h3>Follow playback</h3>
-<p>Resume analysis after Stop, retry an unavailable source or end a light test early. During a test, the current video color returns if available. Enable Send colors to the lights for physical output.</p></article>
+<p>Resume analysis, retry setup after three failed attempts or end a light test early. During a test, the current video color returns if available. Enable Send colors to the lights for physical output.</p></article>
 <article><h3>Stop sending and analysis</h3>
 <p>Stop analysis, color transmission and controller checks. The reviewed Hyperk firmware restores standby about 6.5 seconds after the last packet. Follow playback resumes tracking. Storage access lets the addon remember Stop after a restart.</p></article>
 <article><h3>Test neutral white for 5 seconds</h3>

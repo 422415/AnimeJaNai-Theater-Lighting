@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.3
+
+- Keep the brightness of letterboxed and 4:3 video stable after seeks and black frames.
+- Stop automatic setup retries after three consecutive failures, include the host detail and let **Follow playback** restart setup.
+- Keep the pause timeout message visible. Positive holds below two seconds use two seconds. New installs default to a 60-second hold. Existing saved values, including 0 for unlimited pause, still apply.
+- End the lighting stream after 15 seconds of continuous background sampler closure. Short gaps between videos still preserve the color.
+- Pace whole-frame reads at the selected 23–30 sample rate while continuing fades on the faster timer. Preserve the host's mask rate limit.
+
 ## 0.2.2
 
 - Keep confirmed lights streaming through two missed HTTP checks. Resend static pixels while applying live brightness and for half a second afterward.

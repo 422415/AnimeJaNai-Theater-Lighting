@@ -9,7 +9,7 @@ const analysisMessages = {
     waitingForFrame: "Waiting for a video frame to analyze.",
     closed: "Waiting for the next video in this player.",
     unsupportedFormat: "Background masking needs supported SDR CUDA frames and a compatible player. " + stockHelp,
-    failed: "Background analysis failed. Check the player log and CUDA sampler. " + stockHelp,
+    failed: "Background analysis failed. " + stockHelp,
     modelMissing: "The character mask model is missing. Check the download or select whole-frame."
 };
 
@@ -41,9 +41,9 @@ class TheaterAddon {
         return JSON.stringify(this.ajn.network.selections().destinations.map(d => d.id).sort());
     }
     startTimer() {
-        // Running just below a full sample period can skip every other host read.
-        const rate = this.settings.frameRate;
-        const interval = rate >= 23 ? Math.ceil(1000 / rate) : 28;
+        // Masks have a strict 30 Hz host cap. Allow a full sample period at high rates.
+        const { frameRate, colorSource } = this.settings;
+        const interval = colorSource === "background" && frameRate >= 23 ? Math.ceil(1000 / frameRate) : 28;
         if (this.timerRunning && this.timerInterval === interval) return;
         this.timerInterval = interval;
         this.timerOrigin = this.now;
@@ -70,7 +70,8 @@ class TheaterAddon {
         this.clearScene();
         this.nextRead = this.nextDiscover = 0;
         this.rateWindow = this.pendingRate = this.lastFrame = null;
-        this.retryDelay = 0;
+        this.closedSince = null;
+        this.setupFailures = 0;
         this.effectiveRate = this.settings.frameRate;
     }
     cancelRequests(light) {
@@ -90,6 +91,7 @@ class TheaterAddon {
         const s = this.settings = { ...this.ajn.settings.get() };
         s.playerNumber = Math.round(s.playerNumber);
         s.frameRate = Math.round(s.frameRate);
+        if (s.idleTimeout > 0) s.idleTimeout = Math.max(2, s.idleTimeout);
         if (!old) this.pipeline = new TheaterColor.Pipeline(s);
         const changed = key => !old || old[key] !== s[key];
         const sourceChanged = changed("colorSource") || changed("playerNumber");
@@ -287,13 +289,17 @@ class TheaterAddon {
         }
     }
     retrySource(reason) {
-        const delay = Math.min(60, this.retryDelay ? this.retryDelay * 2 : 3);
-        const status = this.nativeStatus;
+        const failures = this.setupFailures + 1, status = this.nativeStatus;
         this.release();
         this.nativeStatus = status;
-        this.retryDelay = delay;
+        this.setupFailures = failures;
+        // Dropping the final subscription can restart the entire model download.
+        // Give the player time to notice, then stop after three consecutive failures.
+        const delay = failures === 2 ? 6 : 3;
         this.nextDiscover = this.now + delay;
-        this.message = reason + " Retrying in " + delay + " seconds.";
+        this.message = reason + (failures >= 3 ?
+            " Automatic retries stopped after 3 failures. Choose Follow playback to retry." :
+            " Retrying in " + delay + " seconds.");
     }
     readObservation() {
         const masked = this.settings.colorSource === "background";
@@ -321,13 +327,18 @@ class TheaterAddon {
                 const state = this.nativeStatus.state;
                 const message = analysisMessages[state];
                 if (["failed", "modelMissing", "idle"].includes(state)) {
-                    this.retrySource(message);
+                    const detail = this.nativeStatus.message;
+                    this.retrySource(detail ? message + " " + detail : message);
                     return null;
                 }
-                if (message) this.message = message;
+                if (state === "closed") this.closedSince ??= this.now;
+                else this.closedSince = null;
+                const held = this.lastFrame && !this.color;
+                if (message && !(held && (state === "closed" || state === "waitingForFrame")))
+                    this.message = message;
                 if (state === "unsupportedFormat") this.clearScene();
             }
-            if (!this.sample && this.now - this.subscribedAt > 10 &&
+            if (!this.lastFrame && this.now - this.subscribedAt > 10 &&
                 (!masked || this.nativeStatus.state === "waitingForFrame"))
                 this.message = "Waiting for video. CUDA playback needs a matching aji_analysis.dll. " + stockHelp;
         }
@@ -337,6 +348,13 @@ class TheaterAddon {
             this.pendingRate = null;
         }
         if (masked && this.nativeStatus.state === "unsupportedFormat") return null;
+        if (this.readPeriod) {
+            // Advance the sampling deadline, not the time of the last callback.
+            // A 31 ms callback should not halve a 30 Hz analysis limit.
+            if (this.now < this.nextSample) return null;
+            if (this.now - this.nextSample >= this.readPeriod) this.nextSample = this.now;
+            this.nextSample += this.readPeriod;
+        }
         // The sampler can be briefly closed while the same player opens another file.
         const frame = this.sourceApi.read(this.subscription);
         if (!frame || (this.lastFrame && frame.epoch === this.lastFrame.epoch && frame.frameId === this.lastFrame.id))
@@ -345,8 +363,13 @@ class TheaterAddon {
     }
     subscribe(rate) {
         const previous = this.subscription;
+        // Whole-frame capture can run ahead of the timer. Pace the reads locally
+        // so the user's limit still controls how many frames we analyze.
+        const paced = this.settings.colorSource === "whole-frame" && rate >= 23;
         this.subscription = this.sourceApi.subscribe(this.playerId,
-            { stage: "source", width: 96, height: 54, maxFps: rate }).subscriptionId;
+            { stage: "source", width: 96, height: 54, maxFps: paced ? 40 : rate }).subscriptionId;
+        this.readPeriod = paced ? 1 / rate : 0;
+        this.nextSample = this.now;
         this.effectiveRate = rate;
         if (previous) this.unsubscribe(previous);
     }
@@ -365,7 +388,8 @@ class TheaterAddon {
         this.setOutput(output);
         this.lastSampleAt = this.now;
         this.lastFrame = { epoch: frame.epoch, id: frame.frameId };
-        this.retryDelay = 0;
+        this.setupFailures = 0;
+        this.closedSince = null;
         this.message = this.sample.source === "whole frame" ? "Following whole-frame color. Characters are included." :
             "Following background color.";
         this.adjustSampling(frame);
@@ -395,6 +419,7 @@ class TheaterAddon {
         this.rateWindow = null;
     }
     followFrame() {
+        if (this.setupFailures >= 3) return;
         let observation;
         try {
             observation = this.readObservation();
@@ -419,7 +444,10 @@ class TheaterAddon {
         }
         if (!this.color) return;
         const idle = this.now - this.lastSampleAt;
-        if (this.settings.idleTimeout > 0 && idle >= this.settings.idleTimeout) {
+        if (this.closedSince !== null && this.now - this.closedSince >= 15) {
+            this.clearScene();
+            this.message = "Video ended. Lighting resumes with the next video frame.";
+        } else if (this.settings.idleTimeout > 0 && idle >= this.settings.idleTimeout) {
             this.clearScene();
             this.message = "Idle hold expired. Lighting resumes with the next video frame.";
         } else if (!observation) {
@@ -489,7 +517,7 @@ class TheaterAddon {
                 this.invalidate(l, "waiting for video", 0);
             }
         }
-        if (!this.following && !this.test && !this.requests.length) this.stopTimer();
+        if ((!this.following || this.setupFailures >= 3) && !this.test && !this.requests.length) this.stopTimer();
     }
     stop(disabled = false) {
         // Manager also reports "disabled" when replacing device approvals.
@@ -509,15 +537,15 @@ class TheaterAddon {
         if (id === "stop") this.stop();
         else if (id === "follow") {
             this.endTest();
-            if (this.retryDelay && !this.subscription) {
-                // Give the player time to observe the unsubscribe before rebuilding.
+            if (this.setupFailures && !this.subscription) {
                 this.nextDiscover = Math.min(this.nextDiscover, this.now + 3);
+                if (this.setupFailures >= 3) this.setupFailures = 0;
             } else if (!this.color) this.release();
             else if (this.effectiveRate !== this.settings.frameRate) this.pendingRate = this.settings.frameRate;
             this.following = true;
             if (this.persist) this.ajn.storage.set("following", true);
             this.startTimer();
-            if (!this.retryDelay) this.message = "Following enabled.";
+            this.message = "Following enabled.";
             if (this.color) this.send(true);
         } else if (id === "destinations") {
             if (this.allowed("network.connect")) return this.ajn.network.selections();

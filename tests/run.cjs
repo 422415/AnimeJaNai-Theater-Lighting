@@ -79,6 +79,21 @@ test('letterbox removal keeps the same scene brightness', () => {
     for (let y=0;y<4;y++) for(let x=0;x<48;x++) for(const yy of [y,27-y]) b.frame.pixels.set([0,0,0,255],(yy*48+x)*4);
     C.estimate(a.frame).linear.forEach((v,i) => near(v,C.estimate(b.frame).linear[i]));
 });
+test('real bars keep a stable exposure across seeks and a black frame, then release full picture',()=>{
+    for(const [x,y] of [[12,0],[0,7]]) {
+        const p=new C.Pipeline({brightness:1}),picture=scenes.make('black',96,54,'1','a').frame;
+        const black=scenes.make('black',96,54,'3','b').frame;
+        for(let j=y;j<54-y;j++)for(let i=x;i<96-x;i++)picture.pixels.set([160,160,160,255],4*(j*96+i));
+        const expected=C.estimate(picture).luminance;
+        near(p.update(picture,null,0).luminance,expected);
+        picture.epoch='b';
+        near(p.update(picture,null,2).luminance,expected);
+        p.update(black,null,2.1);picture.frameId='4';
+        near(p.update(picture,null,2.2).luminance,expected);
+        for(let i=0;i<picture.pixels.length;i+=4)if(!picture.pixels[i])picture.pixels.set([255,255,255,255],i);
+        picture.frameId='5';near(p.update(picture,null,2.3).luminance,C.estimate(picture).luminance);
+    }
+});
 test('sparse edge pixels in a dark title do not change exposure or trigger a cut',()=>{
     const p=new C.Pipeline({brightness:1}), {frame}=scenes.make('black',96,54,'0','a');
     for(let y=12;y<42;y++)for(let x=23;x<73;x++)frame.pixels.set([255,255,255,255],4*(y*96+x));
@@ -269,8 +284,8 @@ test('armed output starts the DDP timeout before raising the confirmed live brig
     assert(h.calls.filter(x=>x.udp).every(x=>x.bytes[2]===0x0c));
     addon.tick(2200);assert.equal(h.calls.filter(x=>x.options&&x.options.method==='POST').length,2);
 });
-function streamingHost() {
-    const h=host({sendToLights:true,colorSource:'whole-frame'}),addon=new TheaterAddon(h.ajn);
+function streamingHost(changes={}) {
+    const h=host({sendToLights:true,colorSource:'whole-frame',...changes}),addon=new TheaterAddon(h.ajn);
     addon.acceptObservation(sample('night'));addon.send();h.complete();addon.tick(50);
     addon.tick(310);h.complete();addon.tick(350);h.complete();addon.tick(390);
     return {h,addon};
@@ -341,7 +356,7 @@ function analysisHost(){
     h.state='ready';h.starts=0;
     h.ajn.info=()=>({permissions:manifest.permissions,capabilities:{playerAnalysis:{major:1}}});
     h.ajn.playerAnalysis={...h.ajn.playerFrames,subscribe:()=>({subscriptionId:'sub'+(++h.starts)}),
-        status:()=>({state:h.state}),read:()=>h.frame||null};
+        status:()=>({state:h.state,message:h.message}),read:()=>h.frame||null};
     return h;
 }
 test('background waits through sampler closure, then follows the replacement until player exit',()=>{
@@ -359,6 +374,25 @@ test('background waits through sampler closure, then follows the replacement unt
     frame.analysis={format:'unorm16le',foreground:1,width:frame.width,height:frame.height,stride:frame.width*2};
     addon.tick(3500);assert.equal(addon.sample.epoch,'b');assert(addon.lights.every(l=>l.ready));
     h.ajn.playerAnalysis.list=()=>[];addon.tick(4600);assert(!addon.color);assert(!addon.subscription);
+});
+test('a closed background stream releases the lights after 15 seconds even with unlimited pause',()=>{
+    const h=analysisHost();h.values.idleTimeout=0;h.values.sendToLights=true;
+    const addon=new TheaterAddon(h.ajn);addon.tick(0);addon.acceptObservation(sample('night'));
+    addon.send();h.complete();addon.tick(50);
+    h.state='closed';addon.tick(1000);addon.tick(15999);assert(addon.color);
+    addon.tick(16000);assert(!addon.color);assert(addon.lights.every(l=>!l.lastValues));
+    addon.tick(18000);assert.match(addon.message,/Video ended/);assert.equal(h.starts,1);
+    h.state='ready';const f=h.frame=sample('fire','1','b').frame;
+    f.stage='source';f.mask=new Uint8Array(f.width*f.height*2);
+    f.analysis={format:'unorm16le',foreground:1,width:f.width,height:f.height,stride:f.width*2};
+    addon.tick(19000);assert.equal(addon.sample.epoch,'b');
+});
+test('repeated setup failures stop model requests until Follow and include host detail',()=>{
+    const h=analysisHost(),addon=new TheaterAddon(h.ajn);
+    h.state='idle';addon.tick(0);addon.tick(3000);h.message='Model transfer timed out';
+    addon.tick(9000);addon.tick(120000);assert.equal(h.starts,3);assert(!addon.subscription);
+    assert.match(addon.message,/Model transfer timed out.*Follow playback/);
+    h.state='ready';addon.action('follow');addon.tick(3100);assert.equal(h.starts,4);
 });
 test('analysis setup explains progress, waits between retries and resets after a sample',()=>{
     const h=analysisHost(),addon=new TheaterAddon(h.ajn);
@@ -378,13 +412,25 @@ test('changing the rate leaves paused output intact until the optional idle time
     h.ajn.playerFrames.unsubscribe=id=>order.push(id);
     h.values.frameRate=30;h.values.idleTimeout=3;addon.configure();
     const count=()=>h.calls.filter(c=>c.udp).length,before=count();
-    addon.tick(2100);assert.deepEqual(order,[30,'sub']);assert.equal(addon.sample.color,previous.color);
-    assert(count()>before);assert.equal(addon.timerInterval,34);
+    addon.tick(2500);assert.deepEqual(order,[40,'sub']);assert.equal(addon.sample.color,previous.color);
+    assert(count()>before);assert.equal(addon.timerInterval,28);
     h.ajn.playerFrames.read=()=>sample('night').frame;
     addon.tick(3000);assert(!addon.color);const stopped=count();
-    addon.tick(5500);assert.equal(count(),stopped);
+    addon.tick(12000);assert.equal(count(),stopped);assert.match(addon.message,/Idle hold expired/);
     h.ajn.playerFrames.read=()=>sample('fire','2').frame;
-    addon.tick(5550);h.complete();addon.tick(5600);assert(count()>stopped);assert.equal(addon.sample.frameId,'2');
+    addon.tick(12050);h.complete();addon.tick(12100);assert(count()>stopped);assert.equal(addon.sample.frameId,'2');
+});
+test('paused color expires at the new default and short positive holds last two seconds',()=>{
+    const {addon}=streamingHost();addon.tick(59999);assert(addon.color);addon.tick(60000);assert(!addon.color);
+    const short=streamingHost({idleTimeout:.25}).addon;
+    short.tick(1999);assert(short.color);short.tick(2000);assert(!short.color);
+});
+test('high whole-frame rates use fast output ticks without exceeding the analysis budget',()=>{
+    const h=host({frameRate:23});let reads=0;
+    h.ajn.playerFrames.read=()=>{reads++;return null;};
+    const addon=new TheaterAddon(h.ajn);
+    for(let ms=0;ms<2000;ms+=31)addon.tick(ms);
+    assert.equal(reads,46);assert.equal(addon.effectiveRate,23);
 });
 test('a changed device approval resumes active following but never overrides explicit Stop',()=>{
     const h=host(),addon=new TheaterAddon(h.ajn);
@@ -417,7 +463,7 @@ test('two dropped checks keep streaming, three require a fresh firmware check',(
     assert(addon.lights.every(l=>l.ready && l.lastValues));assert(sent()>stopped);
 });
 test('a good heartbeat clears the failure streak and Stop resets both light timers',()=>{
-    const {h,addon}=streamingHost();
+    const {h,addon}=streamingHost({idleTimeout:0});
     addon.tick(120000);h.complete(0,'http1');h.complete(200,'http2');addon.tick(120033);
     assert.equal(addon.lights[0].checkFailures,1);
     addon.tick(121100);h.complete();addon.tick(121133);
@@ -447,7 +493,7 @@ test('overloaded masks lower their requested rate without resetting colors or th
     h.ajn.info=()=>({permissions:manifest.permissions,capabilities:{playerAnalysis:{major:1,minor:0}}});
     h.ajn.playerAnalysis={...h.ajn.playerFrames,
         subscribe:(_,request)=>{rates.push(request.maxFps);return {subscriptionId:'s'+rates.length};},status:()=>({state:'ready'})};
-    const addon=new TheaterAddon(h.ajn);addon.tick(0);
+    const addon=new TheaterAddon(h.ajn);addon.tick(0);assert.equal(addon.timerInterval,34);
     addon.color=[.1,.2,.3];const color=addon.color;
     for(let i=0;i<7;i++) {
         addon.now=i*.4;addon.adjustSampling({epoch:'1',frameId:String(i),producerDrops:i*3,analysis:{sampleAgeMs:60}});

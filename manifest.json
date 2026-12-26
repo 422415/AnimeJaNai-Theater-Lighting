@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "org.animejanai.theater-lighting",
   "name": "AnimeJaNai Theater Lighting",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "api": {
     "major": 1,
     "minMinor": 12
@@ -197,10 +197,10 @@
     "idleTimeout": {
       "type": "number",
       "label": "Hold paused color (seconds)",
-      "default": 0,
+      "default": 60,
       "minimum": 0,
       "maximum": 3600,
-      "description": "Set 0 to keep the last color while the player is open. A positive value stops streaming after this many seconds without a new frame. The lights then return to firmware standby after its stream timeout. A new frame resumes lighting automatically.",
+      "description": "Stop sending after this many seconds without a new frame. Use 0 to hold a paused picture indefinitely. Values between 0 and 2 use 2 seconds. In background mode, a closed video releases the lights after at most 15 seconds even at 0. Firmware standby follows the stream timeout. A new frame resumes lighting.",
       "group": "Advanced",
       "advanced": true
     },
@@ -210,7 +210,7 @@
       "default": 12,
       "minimum": 5,
       "maximum": 30,
-      "description": "Raise the sampling limit for faster detection at higher GPU cost. Lower it to reduce analysis work. Mask sampling slows down under load and gradually recovers when capacity returns. Status displays the requested and active limits. Video FPS, RIFE and refresh rate stay unchanged.",
+      "description": "Raise the analysis limit for quicker reactions or lower it to reduce work. At 23–30 in whole-frame mode, the player can capture up to 40 frames per second so the addon can sample on time. Background masking slows down under load and recovers gradually. The active limit in Status is a target. Playback FPS, RIFE and refresh rate stay unchanged.",
       "group": "Advanced",
       "advanced": true
     },
@@ -238,7 +238,7 @@
   "actions": {
     "follow": {
       "label": "Follow playback",
-      "description": "Resume analysis after Stop, retry an unavailable source or end a light test early. During a test, the current video color returns if available. Enable Send colors to the lights for physical output."
+      "description": "Resume analysis, retry setup after three failed attempts or end a light test early. During a test, the current video color returns if available. Enable Send colors to the lights for physical output."
     },
     "stop": {
       "label": "Stop sending and analysis",

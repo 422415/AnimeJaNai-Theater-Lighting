@@ -118,18 +118,24 @@ var TheaterColor = (() => {
         while (left < Math.floor(w * .24) && darkCol(left) && darkCol(w - 1 - left)) left++;
         if (top < 2) top = 0;
         if (left < 2) left = 0;
-        // Black on all four sides is often a title or credits, not two sets of bars.
-        if (top && left) top = left = 0;
-        if (crop) {
-            if (crop.width !== w || crop.height !== h)
-                Object.assign(crop, { width: w, height: h, top: 0, left: 0, growAt: now + .25 });
-            // Reveal picture immediately. Allow persistent bars back one pixel at
-            // a time so isolated dark edges cannot change the whole frame's gain.
+        // Four dark edges can be a fade or a title. Keep confirmed bars where
+        // they still fit, without learning a new crop from this frame.
+        if (crop && (crop.width !== w || crop.height !== h))
+            Object.assign(crop, { width: w, height: h, top: 0, left: 0, initialized: false });
+        if (top && left) {
+            top = crop ? Math.min(top, crop.top) : 0;
+            left = crop ? Math.min(left, crop.left) : 0;
+        } else if (crop && !crop.initialized) {
+            // Start at the first clear picture's aspect ratio.
+            crop.initialized = true;
+            crop.growAt = now + .25;
+        } else if (crop) {
             const grow = now >= crop.growAt ? 1 : 0;
-            top = crop.top = Math.min(top, crop.top + grow);
-            left = crop.left = Math.min(left, crop.left + grow);
+            top = Math.min(top, crop.top + grow);
+            left = Math.min(left, crop.left + grow);
             if (grow) crop.growAt = now + .25;
         }
+        if (crop) { crop.top = top; crop.left = left; }
         const activeArea = (w - 2 * left) * (h - 2 * top);
         let areaWeight = 0, weightedY = 0, sumY = 0;
         const points = [], bins = new Array(4096), occupied = [];
@@ -234,9 +240,11 @@ var TheaterColor = (() => {
             if (!Number.isFinite(now)) throw new Error("A finite observation time is required.");
             if (this.lastTime !== null && now < this.lastTime) this.reset();
             if (frame.epoch !== this.epoch && this.state) {
-                // Retain only the displayed color across a seek, file or profile change.
-                const displayed = this.state;
+                // A seek invalidates the scene history, but not the displayed color
+                // or the bars. Visible picture immediately shrinks a stale crop.
+                const displayed = this.state, crop = this.crop;
                 this.reset();
+                this.crop = crop;
                 this.state = this.target = this.reference = displayed;
                 this.lastTime = this.lastTrusted = now;
                 this.fastUntil = now + 3 * this.options.cutTime;
