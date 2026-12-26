@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "org.animejanai.theater-lighting",
   "name": "AnimeJaNai Theater Lighting",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "api": {
     "major": 1,
     "minMinor": 12
@@ -152,18 +152,18 @@
       "type": "boolean",
       "label": "Suppress brief flashes",
       "default": true,
-      "description": "Turn on to ignore a single sudden flash. A similar second sample confirms a cut. A changing scene can take a third sample, adding up to two sample intervals. Turn off for immediate cuts if brief flashes are acceptable.",
+      "description": "Turn on to ignore a single sudden flash. A similar second sample confirms a cut. A changing scene can take a third sample, adding up to two sample intervals. If playback pauses on a cut, the new color is accepted after half a second. Turn off for immediate cuts if brief flashes are acceptable.",
       "group": "Transitions"
     },
     "colorSource": {
       "type": "choice",
       "label": "Where to take scene colors",
-      "description": "Choose background to exclude characters with the approved IS-Net model. Choose whole-frame to include them and skip masking. On Windows 3.13.0, the native CUDA lighting patch runs both modes without TensorRT on RTX 30 and newer GPUs. The older CUDA patch needs TensorRT and a GPU builder for masking. Stock 3.13.0 supports DirectML whole-frame. Changing this restarts sampling.",
+      "description": "Whole-frame includes characters and skips the model download. Choose background to exclude characters with the approved IS-Net model. On Windows 3.13.0, the native CUDA lighting patch runs both modes without TensorRT on RTX 30 and newer GPUs. The older CUDA patch needs TensorRT and a GPU builder for masking. Stock 3.13.0 supports DirectML whole-frame. Changing this restarts sampling.",
       "choices": [
         "background",
         "whole-frame"
       ],
-      "default": "background",
+      "default": "whole-frame",
       "group": "Background detection"
     },
     "closeupHold": {
@@ -191,6 +191,16 @@
       "minimum": 1,
       "maximum": 4,
       "description": "Select the player to follow by its position in the attached-player list. Use 1 for a single player. Changing this restarts observation for the chosen entry. Fractions round to the nearest whole number.",
+      "group": "Advanced",
+      "advanced": true
+    },
+    "idleTimeout": {
+      "type": "number",
+      "label": "Hold paused color (seconds)",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 3600,
+      "description": "Set 0 to keep the last color while the player is open. A positive value stops streaming after this many seconds without a new frame. The lights then return to firmware standby after its stream timeout. A new frame resumes lighting automatically.",
       "group": "Advanced",
       "advanced": true
     },

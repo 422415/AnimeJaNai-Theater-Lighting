@@ -1,7 +1,17 @@
 /* Host lifecycle and Hyperk output. Color estimation is shared with the workbench. */
 const testColors = { neutral: [1, 1, 1], warm: [1, .22, .04], cool: [.06, .2, 1] };
-const networkErrors = ["permission_denied", "destination_not_granted", "network_unavailable",
-    "network_rate_exceeded", "capacity_exceeded", "bandwidth_exceeded"];
+const stockHelp = "On stock AJN 3.13.0, select whole-frame and use DirectML.";
+const analysisMessages = {
+    idle: "Background analysis did not start.",
+    provisioningModel: "Downloading and verifying the character mask model.",
+    loading: "Loading the character mask model.",
+    buildingEngine: "Preparing the GPU for character masking.",
+    waitingForFrame: "Waiting for a video frame to analyze.",
+    closed: "Waiting for the next video in this player.",
+    unsupportedFormat: "Background masking needs supported SDR CUDA frames and a compatible player. " + stockHelp,
+    failed: "Background analysis failed. Check the player log and CUDA sampler. " + stockHelp,
+    modelMissing: "The character mask model is missing. Check the download or select whole-frame."
+};
 
 class TheaterAddon {
     constructor(ajn) {
@@ -13,17 +23,31 @@ class TheaterAddon {
         this.subscription = this.playerId = this.test = null;
         this.persist = this.allowed("storage.read") && this.allowed("storage.write");
         this.checking = false;
-        this.following = this.persist && ajn.storage.get("following") !== false;
+        const saved = this.persist && ajn.storage.get("following");
+        this.following = saved !== false;
+        if (saved && typeof saved.disabledWith === "string") {
+            const current = this.approvals();
+            this.following = current !== null && saved.disabledWith !== current;
+            ajn.storage.set("following", this.following);
+        }
         this.message = this.following ? "Starting" : "Sending remains stopped. Choose Follow playback to resume.";
         this.configure();
     }
     allowed(permission) {
         return this.hostInfo.permissions.includes(permission);
     }
+    approvals() {
+        if (!this.allowed("network.connect")) return null;
+        return JSON.stringify(this.ajn.network.selections().destinations.map(d => d.id).sort());
+    }
     startTimer() {
-        if (this.timerRunning) return;
+        // Running just below a full sample period can skip every other host read.
+        const rate = this.settings.frameRate;
+        const interval = rate >= 23 ? Math.ceil(1000 / rate) : 28;
+        if (this.timerRunning && this.timerInterval === interval) return;
+        this.timerInterval = interval;
         this.timerOrigin = this.now;
-        this.ajn.timers.set("lighting", 33);
+        this.ajn.timers.set("lighting", interval);
         this.timerRunning = true;
     }
     stopTimer() {
@@ -45,13 +69,18 @@ class TheaterAddon {
         this.subscription = this.playerId = this.nativeStatus = null;
         this.clearScene();
         this.nextRead = this.nextDiscover = 0;
-        this.rateWindow = null;
+        this.rateWindow = this.pendingRate = this.lastFrame = null;
+        this.retryDelay = 0;
         this.effectiveRate = this.settings.frameRate;
     }
     cancelRequests(light) {
         for (const r of this.requests) {
             if (r.cancelled || (light && light !== r.light)) continue;
-            this.ajn.network.cancel(r.id);
+            try { this.ajn.network.cancel(r.id); }
+            catch (error) {
+                if (error.code !== "request_not_found") throw error;
+            }
+            r.light.refreshUntil = 0;
             r.cancelled = true;
             r.light.pending = false;
         }
@@ -63,11 +92,16 @@ class TheaterAddon {
         s.frameRate = Math.round(s.frameRate);
         if (!old) this.pipeline = new TheaterColor.Pipeline(s);
         const changed = key => !old || old[key] !== s[key];
-        const sourceChanged = changed("colorSource") || changed("playerNumber") || changed("frameRate");
+        const sourceChanged = changed("colorSource") || changed("playerNumber");
         if (sourceChanged) {
             this.release();
             this.sourceApi = s.colorSource === "background" ? this.ajn.playerAnalysis : this.ajn.playerFrames;
             if (this.following) this.message = "Waiting for a new video sample.";
+        }
+        if (!sourceChanged && changed("frameRate")) {
+            this.rateWindow = null;
+            if (this.subscription) this.pendingRate = s.frameRate;
+            else this.effectiveRate = s.frameRate;
         }
         this.pipeline.options = s;
         if (this.observation) {
@@ -123,6 +157,7 @@ class TheaterAddon {
         l.leds = l.checkedAt = l.lastValues = l.brightness = null;
         l.retryAt = this.now + delay;
         l.needsBrightness = false;
+        l.checkFailures = l.refreshUntil = 0;
     }
     destinations(force = false) {
         if (!force && this.now < this.nextResolve) return this.connected;
@@ -162,12 +197,20 @@ class TheaterAddon {
         this.connected = resolved;
         return resolved;
     }
-    networkFailure(l, error) {
-        if (!networkErrors.includes(error.code)) throw error;
+    networkFailure(l, error, phase, delay = 1) {
         if (error.code === "network_rate_exceeded") this.networkRetry = this.now + 1;
-        if (error.code === "destination_not_granted") this.nextResolve = 0;
+        const denied = ["permission_denied", "destination_not_granted"].includes(error.code);
+        if (denied) this.nextResolve = 0;
+        l.needsBrightness = false;
+        if (!denied && l.ready && (phase === "monitor" || phase === "brightness") && ++l.checkFailures < 3) {
+            // A lost HTTP reply does not mean the independent UDP stream failed.
+            l.live = null;
+            l.state = "sending unconfirmed (" + error.message + ")";
+            l.nextCheck = this.now + 1;
+            return;
+        }
         this.cancelRequests(l);
-        this.invalidate(l, error.message, 1);
+        this.invalidate(l, error.message, delay);
     }
     request(l, phase, manual = false) {
         if (l.pending || this.requests.length >= 4 || this.now < this.networkRetry ||
@@ -180,31 +223,30 @@ class TheaterAddon {
             const id = this.ajn.network.request(l.http.id, options).requestId;
             this.requests.push({ id, light: l, phase, manual });
             l.pending = true;
+            // Older firmware can repaint standby while applying the brightness multiplier.
+            if (phase === "brightness") l.refreshUntil = Infinity;
             if (phase === "inspect") l.state = "checking firmware";
             return true;
         } catch (error) {
-            this.networkFailure(l, error);
+            this.networkFailure(l, error, phase);
             return false;
         }
     }
     pollRequests() {
         for (const r of this.requests.slice()) {
-            const response = this.ajn.network.result(r.id);
+            let response;
+            try { response = this.ajn.network.result(r.id); }
+            catch (error) { response = { state: "failed", error, retryDelay: 1 }; }
             if (response.state === "pending") continue;
             this.requests.splice(this.requests.indexOf(r), 1);
             if (r.cancelled) continue;
             const l = r.light;
             l.pending = false;
             l.needsBrightness = false;
+            if (r.phase === "brightness") l.refreshUntil = this.now + .5;
             if (response.state === "failed" || response.status < 200 || response.status >= 300) {
-                const message = response.error ? response.error.message : "HTTP " + response.status;
-                if (response.state === "failed" || r.phase === "inspect") this.invalidate(l, message);
-                else {
-                    // A temporary HTTP error does not disprove the last valid capabilities.
-                    l.live = null;
-                    l.state = "sending unconfirmed (" + message + ")";
-                    l.nextCheck = this.now + 5;
-                }
+                this.networkFailure(l, response.error || { message: "HTTP " + response.status },
+                    r.phase, response.retryDelay || 5);
                 continue;
             }
             l.retryAt = 0;
@@ -224,6 +266,7 @@ class TheaterAddon {
                 continue;
             }
             if (l.leds !== count) l.lastValues = null;
+            l.checkFailures = 0;
             l.leds = count; l.ready = true; l.checkedAt = this.now;
             l.live = typeof info.live === "boolean" ? info.live : null;
             const bri = data.state && data.state.bri;
@@ -243,6 +286,15 @@ class TheaterAddon {
             this.message = this.lights.filter(l => l.name).map(l => "Light " + l.number + " — " + l.state).join(". ");
         }
     }
+    retrySource(reason) {
+        const delay = Math.min(60, this.retryDelay ? this.retryDelay * 2 : 3);
+        const status = this.nativeStatus;
+        this.release();
+        this.nativeStatus = status;
+        this.retryDelay = delay;
+        this.nextDiscover = this.now + delay;
+        this.message = reason + " Retrying in " + delay + " seconds.";
+    }
     readObservation() {
         const masked = this.settings.colorSource === "background";
         const capability = this.hostInfo.capabilities[masked ? "playerAnalysis" : "playerFrames"];
@@ -251,6 +303,7 @@ class TheaterAddon {
                 "This host does not expose player frames.";
             return null;
         }
+        if (this.now < this.nextRead) return null;
         if (this.now >= this.nextDiscover) {
             const players = this.sourceApi.list();
             if (this.playerId && !players.some(p => p.playerId === this.playerId)) this.release();
@@ -261,22 +314,34 @@ class TheaterAddon {
                 this.playerId = p.playerId;
                 this.subscribe(this.effectiveRate);
                 this.subscribedAt = this.now;
+                this.nativeStatus = null;
             }
             if (masked) {
                 this.nativeStatus = this.sourceApi.status(this.subscription);
                 const state = this.nativeStatus.state;
-                if (!["ready", "processing"].includes(state)) {
-                    this.message = this.nativeStatus.message || "Native analysis: " + state;
-                    if (state === "waitingForFrame" && !this.sample && this.now - this.subscribedAt > 10)
-                        this.message = "Waiting for a video frame. On CUDA, check the player log and the matching aji_analysis.dll. Background mode also needs the approved model.";
+                const message = analysisMessages[state];
+                if (["failed", "modelMissing", "idle"].includes(state)) {
+                    this.retrySource(message);
+                    return null;
                 }
-                if (["unsupportedFormat", "failed", "modelMissing", "closed"].includes(state)) this.clearScene();
+                if (message) this.message = message;
+                if (state === "unsupportedFormat") this.clearScene();
             }
+            if (!this.sample && this.now - this.subscribedAt > 10 &&
+                (!masked || this.nativeStatus.state === "waitingForFrame"))
+                this.message = "Waiting for video. CUDA playback needs a matching aji_analysis.dll. " + stockHelp;
         }
-        if (!this.subscription || this.now < this.nextRead) return null;
-        if (masked && this.nativeStatus && ["unsupportedFormat", "failed", "modelMissing", "closed"].includes(this.nativeStatus.state)) return null;
+        if (!this.subscription) return null;
+        if (this.pendingRate) {
+            this.subscribe(this.pendingRate);
+            this.pendingRate = null;
+        }
+        if (masked && this.nativeStatus.state === "unsupportedFormat") return null;
+        // The sampler can be briefly closed while the same player opens another file.
         const frame = this.sourceApi.read(this.subscription);
-        return frame ? (masked ? TheaterAnalysis.observation(frame) : { frame, mask: null }) : null;
+        if (!frame || (this.lastFrame && frame.epoch === this.lastFrame.epoch && frame.frameId === this.lastFrame.id))
+            return null;
+        return masked ? TheaterAnalysis.observation(frame) : { frame, mask: null };
     }
     subscribe(rate) {
         const previous = this.subscription;
@@ -295,9 +360,12 @@ class TheaterAddon {
     acceptObservation(observation) {
         if (this.settings.colorSource === "background" && !observation.mask) throw new Error("A matching foreground mask is required.");
         const frame = observation.frame;
+        const output = this.pipeline.update(frame, observation.mask, this.now);
         this.observation = observation;
-        this.setOutput(this.pipeline.update(frame, observation.mask, this.now));
+        this.setOutput(output);
         this.lastSampleAt = this.now;
+        this.lastFrame = { epoch: frame.epoch, id: frame.frameId };
+        this.retryDelay = 0;
         this.message = this.sample.source === "whole frame" ? "Following whole-frame color. Characters are included." :
             "Following background color.";
         this.adjustSampling(frame);
@@ -334,26 +402,31 @@ class TheaterAddon {
         } catch (error) {
             if (["player_closed", "player_not_found", "subscription_not_found"].includes(error.code)) {
                 this.release();
-            } else if (["frame_format_unavailable", "frame_unavailable", "analysis_unavailable",
-                "permission_denied", "feature_unavailable", "capacity_exceeded"].includes(error.code)) {
-                // A format can change in the same player. Keep the producer alive.
-                this.clearScene();
+                this.message = error.message;
+            } else if (["frame_unavailable", "analysis_unavailable"].includes(error.code)) {
+                this.retrySource(error.message + " " + stockHelp);
+            } else {
+                // Keep a live subscription for format changes and transient host errors.
                 this.nextRead = this.nextDiscover = this.now + 1;
-            } else if (error instanceof Error && !error.code &&
-                /^(Unsupported |Invalid |A declared|The foreground mask)/.test(error.message)) {
-                this.clearScene();
-            } else throw error;
-            this.message = error.message;
-            return;
+                this.message = error.message;
+                if (error.code === "frame_format_unavailable")
+                    this.message += " " + stockHelp;
+                if (["frame_format_unavailable", "permission_denied", "feature_unavailable"].includes(error.code) ||
+                    /^(Unsupported |Invalid |A declared|The foreground mask)/.test(error.message))
+                    this.clearScene();
+                else if (!error.code && (error instanceof TypeError || error instanceof ReferenceError)) throw error;
+            }
         }
-        if (!observation && this.color) {
-            if (this.now - this.lastSampleAt > 2 && (!this.nativeStatus || ["ready", "processing"].includes(this.nativeStatus.state)))
+        if (!this.color) return;
+        const idle = this.now - this.lastSampleAt;
+        if (this.settings.idleTimeout > 0 && idle >= this.settings.idleTimeout) {
+            this.clearScene();
+            this.message = "Idle hold expired. Lighting resumes with the next video frame.";
+        } else if (!observation) {
+            if (idle > 2 && this.now >= this.nextRead && (!this.nativeStatus || ["ready", "processing"].includes(this.nativeStatus.state)))
                 this.message = "No new frames. Holding the last color (pause/idle).";
             const output = this.pipeline.advance(this.now);
-            if (output) {
-                this.color = output.linear;
-                this.sample.color = TheaterColor.hex(this.color);
-            }
+            if (output) this.setOutput(output);
         }
     }
     send(force = false) {
@@ -369,7 +442,8 @@ class TheaterAddon {
             else if (this.now >= l.nextCheck) this.request(l, "monitor");
             if (!l.ready) continue;
             const values = TheaterColor.encode(color, l.gain, this.settings.gamma);
-            if (!force && l.lastValues && values.every((v, i) => v === l.lastValues[i]) && this.now - l.lastSend < 2) continue;
+            if (!force && this.now >= l.refreshUntil && l.lastValues &&
+                values.every((v, i) => v === l.lastValues[i]) && this.now - l.lastSend < 2) continue;
             l.sequence = l.sequence % 15 + 1;
             try {
                 for (const packet of TheaterColor.packets(values, l.sequence, l.leds))
@@ -417,7 +491,9 @@ class TheaterAddon {
         }
         if (!this.following && !this.test && !this.requests.length) this.stopTimer();
     }
-    stop() {
+    stop(disabled = false) {
+        // Manager also reports "disabled" when replacing device approvals.
+        const approvals = disabled && this.following && this.persist ? this.approvals() : null;
         this.following = this.checking = false;
         this.endTest();
         this.stopTimer();
@@ -426,19 +502,22 @@ class TheaterAddon {
         this.networkRetry = 0;
         for (const l of this.lights) this.invalidate(l, "stopped", 0);
         this.message = "Sending stopped. The lights return to firmware standby after the stream times out.";
-        if (this.persist) this.ajn.storage.set("following", false);
+        if (this.persist) this.ajn.storage.set("following", approvals === null ? false : { disabledWith: approvals });
     }
     action(id) {
         if (id === "status") return this.status();
         if (id === "stop") this.stop();
         else if (id === "follow") {
-            const restoring = this.following && this.color;
             this.endTest();
-            if (!restoring || this.effectiveRate !== this.settings.frameRate) this.release();
+            if (this.retryDelay && !this.subscription) {
+                // Give the player time to observe the unsubscribe before rebuilding.
+                this.nextDiscover = Math.min(this.nextDiscover, this.now + 3);
+            } else if (!this.color) this.release();
+            else if (this.effectiveRate !== this.settings.frameRate) this.pendingRate = this.settings.frameRate;
             this.following = true;
             if (this.persist) this.ajn.storage.set("following", true);
             this.startTimer();
-            this.message = "Following enabled.";
+            if (!this.retryDelay) this.message = "Following enabled.";
             if (this.color) this.send(true);
         } else if (id === "destinations") {
             if (this.allowed("network.connect")) return this.ajn.network.selections();
@@ -473,7 +552,7 @@ class TheaterAddon {
         if (event.name === "start" && event.data && event.data.reason === "manual") return this.action("follow");
         if (event.name === "settings.changed") { this.configure(); return this.status(); }
         if (event.name === "stop") {
-            if (event.data && event.data.reason === "disabled") this.stop();
+            if (event.data && event.data.reason === "disabled") this.stop(true);
             else { this.release(); this.cancelRequests(); this.stopTimer(); }
             return;
         }

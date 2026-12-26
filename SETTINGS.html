@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Theater Lighting 0.2.1 settings</title>
+<title>Theater Lighting 0.2.2 settings</title>
 <style>
 :root{color-scheme:dark}
 body{margin:0;background:#12171e;color:#e2e8ef;font:16px/1.6 system-ui,sans-serif}
@@ -15,9 +15,9 @@ small{font-size:.89rem;color:#9db4cb}
 header{padding:4px 20px;background:#1b2530;border-radius:12px}
 </style>
 <main id="top">
-<small>AnimeJaNai addon · Version 0.2.1</small>
+<small>AnimeJaNai addon · Version 0.2.2</small>
 <h1>Theater Lighting settings</h1>
-<header><p>Changes take effect after Save settings. Connect approves one light at a time. Keep saved data when updating and reconnect both controllers. Restart the addon after Connect.</p>
+<header><p>Changes take effect after Save settings. Connect approves one light at a time. Keep saved data when updating and reconnect both controllers. Start the addon after Connect to resume immediately. If it was following before the connection changed, it can also resume when the next player opens. An explicit Stop stays in effect until you choose Follow playback or Start.</p>
 <p>On Windows 3.13.0 with the native CUDA lighting patch, RTX 30 and newer GPUs can use either mode without TensorRT. Background needs the approved ONNX model. Whole-frame needs no model. Stock 3.13.0 supports DirectML whole-frame.</p>
 <p>Start with Playback brightness 0.25, Dark-scene minimum 0.02 and Color strength 1.2. For identical lights, compare both balances at 1 using the neutral test. Reduce the brighter side first.</p>
 <p>Use the controller for channel calibration, white mixing and standby. During a confirmed live stream, the addon restores the temporary brightness multiplier to 255. It leaves saved firmware settings alone.</p>
@@ -54,11 +54,11 @@ header{padding:4px 20px;background:#1b2530;border-radius:12px}
 <article><h3>Scene-cut smoothing (seconds)</h3><small>Default 0.15 · Range 0.05 to 1</small>
 <p>Lower values make confirmed cuts respond faster. Higher values soften abrupt changes. A cut covers about 95% of the perceptual color distance in three times this setting. The effective time is limited to Normal transition smoothing.</p></article>
 <article><h3>Suppress brief flashes</h3><small>Default on</small>
-<p>Turn on to ignore a single sudden flash. A similar second sample confirms a cut. A changing scene can take a third sample, adding up to two sample intervals. Turn off for immediate cuts if brief flashes are acceptable.</p></article>
+<p>Turn on to ignore a single sudden flash. A similar second sample confirms a cut. A changing scene can take a third sample, adding up to two sample intervals. If playback pauses on a cut, the new color is accepted after half a second. Turn off for immediate cuts if brief flashes are acceptable.</p></article>
 <a href="#top">Back to top</a></section>
 <section id="background-detection"><h2>Background detection</h2>
-<article><h3>Where to take scene colors</h3><small>Default background · Options background and whole-frame</small>
-<p>Choose background to exclude characters with the approved IS-Net model. Choose whole-frame to include them and skip masking. On Windows 3.13.0, the native CUDA lighting patch runs both modes without TensorRT on RTX 30 and newer GPUs. The older CUDA patch needs TensorRT and a GPU builder for masking. Stock 3.13.0 supports DirectML whole-frame. Changing this restarts sampling.</p></article>
+<article><h3>Where to take scene colors</h3><small>Default whole-frame · Options background and whole-frame</small>
+<p>Whole-frame includes characters and skips the model download. Choose background to exclude characters with the approved IS-Net model. On Windows 3.13.0, the native CUDA lighting patch runs both modes without TensorRT on RTX 30 and newer GPUs. The older CUDA patch needs TensorRT and a GPU builder for masking. Stock 3.13.0 supports DirectML whole-frame. Changing this restarts sampling.</p></article>
 <article><h3>Close-up color hold (seconds)</h3><small>Default 1.5 · Range 0 to 5</small>
 <p>When background coverage falls too low, hold the last background hue and brightness for this many seconds, then fade toward neutral. Raise it to preserve the previous mood longer. Set 0 to start fading immediately. Applies only to background mode.</p></article>
 <article><h3>Required background fraction</h3><small>Default 0.08 · Range 0.01 to 0.5</small>
@@ -67,6 +67,8 @@ header{padding:4px 20px;background:#1b2530;border-radius:12px}
 <section id="advanced"><h2>Advanced</h2>
 <article><h3>Player to follow</h3><small>Default 1 · Range 1 to 4</small>
 <p>Select the player to follow by its position in the attached-player list. Use 1 for a single player. Changing this restarts observation for the chosen entry. Fractions round to the nearest whole number.</p></article>
+<article><h3>Hold paused color (seconds)</h3><small>Default 0 · Range 0 to 3600</small>
+<p>Set 0 to keep the last color while the player is open. A positive value stops streaming after this many seconds without a new frame. The lights then return to firmware standby after its stream timeout. A new frame resumes lighting automatically.</p></article>
 <article><h3>Analysis samples per second</h3><small>Default 12 · Range 5 to 30</small>
 <p>Raise the sampling limit for faster detection at higher GPU cost. Lower it to reduce analysis work. Mask sampling slows down under load and gradually recovers when capacity returns. Status displays the requested and active limits. Video FPS, RIFE and refresh rate stay unchanged.</p></article>
 <article><h3>Shadow brightness response</h3><small>Default 1 · Range 0.6 to 1.5</small>

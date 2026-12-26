@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2
+
+- Keep confirmed lights streaming through two missed HTTP checks. Resend static pixels while applying live brightness and for half a second afterward.
+- Default to whole-frame on new installs. Explain masking setup and stock DirectML support, retry stalled setup with increasing delays and recover from unexpected host errors.
+- Hold color across sampler restarts and sample-rate edits. Smooth transitions after seeks and file changes, settle a cut during pause and stabilize black-bar detection on dark scenes.
+- Shorten the default output timer interval. Use a full sample period at higher limits to avoid skipping alternate reads.
+- Add an optional pause timeout. Preserve an explicit Stop when approvals change and resume interrupted playback on the next activation.
+
 ## 0.2.1
 
 - Explain native CUDA lighting in Manager and the settings guides. Clarify the playback choices available on stock Windows 3.13.0.

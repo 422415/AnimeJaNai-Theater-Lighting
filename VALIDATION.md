@@ -1,3 +1,26 @@
+# Theater Lighting 0.2.2 release
+
+The tested `theater-lighting-0.2.2.ajnaddon` has SHA-256 `3f5742ae9435b5361317874c3e27a87b47e5ec8f9fbce720039a3e0fc2032042`. Built with the official AnimeJaNai 3.13.0 Windows host and Javy 9.1.0.
+
+- All 57 JavaScript checks passed. They cover HTTP failures and recovery, brightness refresh, changing approvals, source retries, video replacement, dark borders, paused cuts, the idle timeout and rate changes.
+- WebAssembly matched Node on 14 inputs. A sandboxed API 1.12 host probe with a deterministic producer verified mask transport, the fade to black after an epoch change, brightness adjustments, independent fade ticks, Stop persistence and Follow after restart.
+- On an unmodified 3.13.0 player with DirectML and the new whole-frame default, mpv.net returned 16 distinct frame IDs on NV12 and 15 on P010 after replacing the video. No mask model or extra lighting DLLs were installed.
+- With the paired [native observers](https://github.com/the-database/animejanai-inference/commit/5bd9ff3bb7bc4952a428f6bfa18d7f43ae9277ec) and approved model, CUDA returned 16 distinct frame IDs in each of four observation windows. One mpv.net window played NV12, P010 and NV12 with background masking, then P010 in whole-frame mode. The player loaded `aji_cuda.dll` and `aji_analysis.dll` during masked playback.
+- Upscaling stayed active at 3840×2160 in all six playback windows. Physical output was disabled for the video tests.
+
+## Output timing
+
+One simulated Hyperk receiver on loopback, the Windows 3.13.0 host and a changing whole-frame test source ran for about 4.5 seconds per setting. Each packet carried one output update. Host reads count observations returned by the synthetic producer. The limits below are requested maxima.
+
+| Version | Sample limit per second | Reads | UDP packets | Median packet gap | 95th percentile | Longest gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.2.1 | 12 | 48 | 96 | 52.1 ms | 59.2 ms | 78.2 ms |
+| 0.2.2 | 12 | 49 | 144 | 31.2 ms | 43.1 ms | 61.4 ms |
+| 0.2.1 | 30 | 95 | 97 | 46.6 ms | 48.3 ms | 64.0 ms |
+| 0.2.2 | 30 | 94 | 94 | 46.5 ms | 58.2 ms | 109.7 ms |
+
+A fixed 28 ms timer at the 30-sample limit returned just 72 reads because the host throttles early reads. The addon uses 28 ms at the default limit and allows at least one full sample period from 23 through 30. At the 30 setting, the host delivered about 21 reads per second and the longest gap increased in this short run. These numbers do not establish physical light latency, Wi-Fi reliability or relay behavior. The live-brightness firmware fix still needs a controller bench test.
+
 # Theater Lighting 0.2.1 release
 
 Tested the published package with SHA-256 `b6d9a00343b225d362c2fc07f99396f4cf73e16897ae05e6f90fa212707026cb`. The build used the official Windows 3.13.0 addon host and Javy 9.1.0.

@@ -10,20 +10,23 @@ Directory.CreateDirectory(data);
 using var frames = new PlayerFrameRegistry(supportsAnalysis: true);
 var source = new TestSource();
 using var registration = frames.Register(source, out _);
+var settings = new AddonSettings(data, package.Manifest);
+settings.Update(new JsonObject { ["colorSource"] = "background" });
 await using var worker = await AddonWorker.StartAsync(package,
     new PermissionGrant(package, package.Manifest.Permissions), Path.GetFullPath(args[1]),
     Path.Combine(data, "workers"), data, new WorkerCommand(Path.GetFullPath(args[3]), args.Length == 5 ? [Path.GetFullPath(args[4])] : []),
     log: Console.Error.WriteLine, playerFrames: frames);
 // Use the real scheduler. Mixing replay timestamps with live ticks can
 // move the pipeline clock backwards and turn a fade into an epoch reset.
-static async Task<JsonNode> WaitForSample(AddonWorker target, string id, string? after = null)
+static async Task<JsonNode> WaitForSample(AddonWorker target, string id, string? after = null, string? expected = null)
 {
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
     while (true)
     {
         var status = await target.SendEventAsync("action", new JsonObject { ["id"] = "status" });
         if (status?["sample"]?["frameId"]?.GetValue<string>() == id &&
-            status["sample"]?["color"]?.GetValue<string>() != after) return status;
+            status["sample"]?["color"]?.GetValue<string>() is string color &&
+            color != after && (expected is null || color == expected)) return status;
         await Task.Delay(25, deadline.Token);
     }
 }
@@ -35,10 +38,9 @@ if (first?["sample"]?["source"]?.GetValue<string>() != "background" ||
     first?["sendingEnabled"]?.GetValue<bool>() != false)
     throw new Exception("Matched mask did not reach the addon correctly: " + first);
 source.Black = true;
-var second = await WaitForSample(worker, "2");
+var second = await WaitForSample(worker, "2", expected: "#000000");
 if (second?["sample"]?["epoch"]?.GetValue<string>() != "2" || second?["sample"]?["color"]?.GetValue<string>() != "#000000")
     throw new Exception("The new epoch retained old color: " + second);
-var settings = new AddonSettings(data, package.Manifest);
 if (source.Subscriptions != 1) throw new Exception("Missing observation subscription before tuning.");
 var startsBeforeTuning = source.Starts;
 settings.Update(new JsonObject { ["minimumLightLevel"] = .02, ["settling"] = 1.2, ["cutTime"] = .8 });

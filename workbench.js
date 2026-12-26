@@ -143,5 +143,5 @@
         const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(config,null,2)+'\n'],{type:'application/json'}));
         a.href=url;a.download='theater-lighting-tuning.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
     });
-    applySettings();selectScene();tick();setInterval(tick,33);
+    applySettings();selectScene();tick();setInterval(tick,28);
 })();

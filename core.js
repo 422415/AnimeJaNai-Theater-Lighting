@@ -85,7 +85,7 @@ var TheaterColor = (() => {
             throw new Error("The foreground mask does not match this frame and epoch.");
         }
     }
-    function estimate(frame, mask = null, options = {}) {
+    function estimate(frame, mask = null, options = {}, crop = null, now = 0) {
         validate(frame, mask);
         const cfg = Object.assign({}, defaults, options), w = frame.width, h = frame.height;
         const rgb = [], pixels = frame.pixels, swap = frame.format === "bgra8";
@@ -106,18 +106,30 @@ var TheaterColor = (() => {
         const darkRow = y => {
             let dark = 0;
             for (let x = 0; x < w; x++) if (Math.max(...rgb[y * w + x]) < .0005) dark++;
-            return dark / w >= .98;
+            return dark / w >= .95;
         };
         const darkCol = x => {
             let dark = 0;
             for (let y = 0; y < h; y++) if (Math.max(...rgb[y * w + x]) < .0005) dark++;
-            return dark / h >= .98;
+            return dark / h >= .95;
         };
         let top = 0, left = 0;
         while (top < Math.floor(h * .24) && darkRow(top) && darkRow(h - 1 - top)) top++;
         while (left < Math.floor(w * .24) && darkCol(left) && darkCol(w - 1 - left)) left++;
         if (top < 2) top = 0;
         if (left < 2) left = 0;
+        // Black on all four sides is often a title or credits, not two sets of bars.
+        if (top && left) top = left = 0;
+        if (crop) {
+            if (crop.width !== w || crop.height !== h)
+                Object.assign(crop, { width: w, height: h, top: 0, left: 0, growAt: now + .25 });
+            // Reveal picture immediately. Allow persistent bars back one pixel at
+            // a time so isolated dark edges cannot change the whole frame's gain.
+            const grow = now >= crop.growAt ? 1 : 0;
+            top = crop.top = Math.min(top, crop.top + grow);
+            left = crop.left = Math.min(left, crop.left + grow);
+            if (grow) crop.growAt = now + .25;
+        }
         const activeArea = (w - 2 * left) * (h - 2 * top);
         let areaWeight = 0, weightedY = 0, sumY = 0;
         const points = [], bins = new Array(4096), occupied = [];
@@ -217,16 +229,24 @@ var TheaterColor = (() => {
         constructor(options = {}) { this.options = Object.assign({}, defaults, options); this.reset(); }
         reset() { this.state = null; this.lastTime = null; this.epoch = null; this.pending = null;
             this.reference = null; this.lastTrusted = null; this.lastId = null; this.lastResult = null; this.fastUntil = -1;
-            this.target = null; this.raw = null; }
+            this.target = null; this.raw = null; this.crop = {}; }
         update(frame, mask = null, now = 0, retune = false) {
             if (!Number.isFinite(now)) throw new Error("A finite observation time is required.");
-            if (frame.epoch !== this.epoch || (this.lastTime !== null && now < this.lastTime)) this.reset();
+            if (this.lastTime !== null && now < this.lastTime) this.reset();
+            if (frame.epoch !== this.epoch && this.state) {
+                // Retain only the displayed color across a seek, file or profile change.
+                const displayed = this.state;
+                this.reset();
+                this.state = this.target = this.reference = displayed;
+                this.lastTime = this.lastTrusted = now;
+                this.fastUntil = now + 3 * this.options.cutTime;
+            }
             if (!retune && frame.frameId !== undefined && frame.frameId === this.lastId && this.lastResult) return this.lastResult;
             // Integrate the previous target up to this observation's arrival.
             // New targets then start from the current output, without a sample-rate step.
             this.advance(now);
             this.epoch = frame.epoch; this.lastId = frame.frameId;
-            const cfg = this.options, raw = estimate(frame, mask, cfg);
+            const cfg = this.options, raw = estimate(frame, mask, cfg, this.crop, now);
             // Include the floor in the fade target: colored shadows then fade
             // smoothly toward the neutral black-scene floor instead of holding
             // their hue until an abrupt near-zero cutoff. Undo response here;
@@ -248,7 +268,7 @@ var TheaterColor = (() => {
                     // also count, even when a new scene keeps changing.
                     if (cfg.flashGuard && (!this.pending ||
                         (this.pending.count < 2 && distance(target, this.pending.color) >= .08))) {
-                        this.pending = { color: target, baseline, count: this.pending ? this.pending.count + 1 : 1 };
+                        this.pending = { color: target, baseline, since: now, count: this.pending ? this.pending.count + 1 : 1 };
                         target = this.target || baseline;
                         state = "checking scene change";
                     } else cut = true;
@@ -265,6 +285,17 @@ var TheaterColor = (() => {
         advance(now) {
             if (!Number.isFinite(now)) throw new Error("A finite observation time is required.");
             if (!this.target) return null;
+            // A pause may leave no second frame to confirm the cut.
+            if (this.pending && now - this.pending.since >= .5) {
+                const acceptedAt = this.pending.since + .5;
+                this.target = this.reference = this.pending.color;
+                this.lastTime = Math.max(this.lastTime, acceptedAt);
+                this.lastTrusted = acceptedAt;
+                this.fastUntil = acceptedAt + 3 * this.options.cutTime;
+                this.raw.state = "following";
+                this.raw.cut = true;
+                this.pending = null;
+            }
             const cfg = this.options, dt = this.lastTime === null ? 0 : clamp(now - this.lastTime, 0, .25);
             const fast = clamp(this.fastUntil - (now - dt), 0, dt);
             const decay = fast / Math.max(.01, Math.min(cfg.cutTime, cfg.settling)) + (dt - fast) / Math.max(.01, cfg.settling);

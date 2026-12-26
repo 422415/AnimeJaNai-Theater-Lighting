@@ -1,6 +1,6 @@
-# Theater Lighting 0.2.1 settings
+# Theater Lighting 0.2.2 settings
 
-Changes take effect after Save settings. Connect approves one light at a time. Keep saved data when updating and reconnect both controllers. Restart the addon after Connect.
+Changes take effect after Save settings. Connect approves one light at a time. Keep saved data when updating and reconnect both controllers. Start the addon after Connect to resume immediately. If it was following before the connection changed, it can also resume when the next player opens. An explicit Stop stays in effect until you choose Follow playback or Start.
 
 On Windows 3.13.0 with the native CUDA lighting patch, RTX 30 and newer GPUs can use either mode without TensorRT. Background needs the approved ONNX model. Whole-frame needs no model. Stock 3.13.0 supports DirectML whole-frame.
 
@@ -78,7 +78,7 @@ Default 0.15 · Range 0.05 to 1
 
 ### Suppress brief flashes
 
-Turn on to ignore a single sudden flash. A similar second sample confirms a cut. A changing scene can take a third sample, adding up to two sample intervals. Turn off for immediate cuts if brief flashes are acceptable.
+Turn on to ignore a single sudden flash. A similar second sample confirms a cut. A changing scene can take a third sample, adding up to two sample intervals. If playback pauses on a cut, the new color is accepted after half a second. Turn off for immediate cuts if brief flashes are acceptable.
 
 Default on
 
@@ -86,9 +86,9 @@ Default on
 
 ### Where to take scene colors
 
-Choose background to exclude characters with the approved IS-Net model. Choose whole-frame to include them and skip masking. On Windows 3.13.0, the native CUDA lighting patch runs both modes without TensorRT on RTX 30 and newer GPUs. The older CUDA patch needs TensorRT and a GPU builder for masking. Stock 3.13.0 supports DirectML whole-frame. Changing this restarts sampling.
+Whole-frame includes characters and skips the model download. Choose background to exclude characters with the approved IS-Net model. On Windows 3.13.0, the native CUDA lighting patch runs both modes without TensorRT on RTX 30 and newer GPUs. The older CUDA patch needs TensorRT and a GPU builder for masking. Stock 3.13.0 supports DirectML whole-frame. Changing this restarts sampling.
 
-Default background · Options background and whole-frame
+Default whole-frame · Options background and whole-frame
 
 ### Close-up color hold (seconds)
 
@@ -109,6 +109,12 @@ Default 0.08 · Range 0.01 to 0.5
 Select the player to follow by its position in the attached-player list. Use 1 for a single player. Changing this restarts observation for the chosen entry. Fractions round to the nearest whole number.
 
 Default 1 · Range 1 to 4
+
+### Hold paused color (seconds)
+
+Set 0 to keep the last color while the player is open. A positive value stops streaming after this many seconds without a new frame. The lights then return to firmware standby after its stream timeout. A new frame resumes lighting automatically.
+
+Default 0 · Range 0 to 3600
 
 ### Analysis samples per second
 
