@@ -1,182 +1,311 @@
 /* Host lifecycle and Hyperk output. Color estimation is shared with the workbench. */
+const testColors = { neutral: [1, 1, 1], warm: [1, .22, .04], cool: [.06, .2, 1] };
+const networkErrors = ["permission_denied", "destination_not_granted", "network_unavailable",
+    "network_rate_exceeded", "capacity_exceeded", "bandwidth_exceeded"];
+
 class TheaterAddon {
     constructor(ajn) {
-        this.ajn = ajn; this.requests = []; this.subscription = null; this.playerId = null;
-        this.following = ajn.storage.get("following") !== false;
-        this.testUntil = 0; this.color = null; this.lastSend = -10;
+        this.ajn = ajn;
+        this.hostInfo = ajn.info();
+        this.requests = [];
+        this.now = this.timerOrigin = this.nextDiscover = this.nextRead = this.networkRetry = 0;
+        this.timerRunning = false;
+        this.subscription = this.playerId = this.test = null;
+        this.persist = this.allowed("storage.read") && this.allowed("storage.write");
+        this.checking = false;
+        this.following = this.persist && ajn.storage.get("following") !== false;
         this.message = this.following ? "Starting" : "Sending remains stopped. Choose Follow playback to resume.";
-        this.now = 0; this.nextDiscover = 0; this.timerOrigin = 0; this.timerRunning = false;
         this.configure();
+    }
+    allowed(permission) {
+        return this.hostInfo.permissions.includes(permission);
     }
     startTimer() {
         if (this.timerRunning) return;
-        // elapsedMs belongs to this timer, not the worker. Keep retry, keepalive,
-        // fade and test deadlines on the same clock after Stop -> Follow.
         this.timerOrigin = this.now;
-        this.ajn.timers.set("lighting", 33); this.timerRunning = true;
+        this.ajn.timers.set("lighting", 33);
+        this.timerRunning = true;
     }
     stopTimer() {
-        this.ajn.timers.clear("lighting"); this.timerRunning = false;
+        this.ajn.timers.clear("lighting");
+        this.timerRunning = false;
+    }
+    clearScene() {
+        this.color = this.sample = this.observation = null;
+        this.pipeline.reset();
+    }
+    unsubscribe(id) {
+        try { this.sourceApi.unsubscribe(id); }
+        catch (error) {
+            if (!["player_closed", "subscription_not_found"].includes(error.code)) throw error;
+        }
     }
     release() {
-        if (this.subscription) {
-            try { this.sourceApi.unsubscribe(this.subscription); }
-            catch (error) { if (!["player_closed", "subscription_not_found"].includes(error.code)) throw error; }
-        }
-        this.subscription = null; this.playerId = null;
-        this.color = null; this.sample = null; this.nativeStatus = null;
-        if (this.pipeline) this.pipeline.reset();
+        if (this.subscription) this.unsubscribe(this.subscription);
+        this.subscription = this.playerId = this.nativeStatus = null;
+        this.clearScene();
+        this.nextRead = this.nextDiscover = 0;
+        this.rateWindow = null;
+        this.effectiveRate = this.settings.frameRate;
     }
-    cancelRequests() {
-        for (const r of this.requests) if (!r.cancelled) {
-            this.ajn.network.cancel(r.id); r.cancelled = true;
+    cancelRequests(light) {
+        for (const r of this.requests) {
+            if (r.cancelled || (light && light !== r.light)) continue;
+            this.ajn.network.cancel(r.id);
+            r.cancelled = true;
+            r.light.pending = false;
         }
     }
     configure() {
-        this.release(); this.cancelRequests();
-        this.settings = this.ajn.settings.get();
-        this.settings.playerNumber = Math.round(this.settings.playerNumber);
-        this.settings.frameRate = Math.round(this.settings.frameRate);
-        this.effectiveRate = this.settings.frameRate; this.rateWindow = null;
-        this.hostInfo = this.ajn.info();
-        this.sourceApi = this.settings.colorSource === "background" ? this.ajn.playerAnalysis : this.ajn.playerFrames;
-        this.pipeline = new TheaterColor.Pipeline(this.settings);
-        this.color = null; this.sample = null; this.testUntil = 0; this.nextDiscover = 0;
-        this.lights = [1, 2].map(i => ({ number: i, name: this.settings["light" + i + "Address"].trim().toLowerCase(),
-            udpName: "hyperk" + i + "-ddp", httpName: "hyperk" + i + "-http", gain: this.settings["gain" + i],
-            sequence: 0, state: "not connected", retryAt: 0, nextCheck: 0, ready: false, pending: false }));
-        // Analysis stays at its subscribed rate; inexpensive color fades run at 30 Hz.
-        if (this.following) this.startTimer();
+        const old = this.settings;
+        const s = this.settings = { ...this.ajn.settings.get() };
+        s.playerNumber = Math.round(s.playerNumber);
+        s.frameRate = Math.round(s.frameRate);
+        if (!old) this.pipeline = new TheaterColor.Pipeline(s);
+        const changed = key => !old || old[key] !== s[key];
+        const sourceChanged = changed("colorSource") || changed("playerNumber") || changed("frameRate");
+        if (sourceChanged) {
+            this.release();
+            this.sourceApi = s.colorSource === "background" ? this.ajn.playerAnalysis : this.ajn.playerFrames;
+            if (this.following) this.message = "Waiting for a new video sample.";
+        }
+        this.pipeline.options = s;
+        if (this.observation) {
+            const retune = ["saturation", "minimumLightLevel", "response", "minCoverage",
+                "flashGuard", "closeupHold"].some(changed);
+            const { frame, mask } = this.observation;
+            const result = retune ? this.pipeline.update(frame, mask, this.now, true) : this.pipeline.advance(this.now);
+            this.setOutput(result);
+        }
+        if (old && (changed("light1Address") || changed("light2Address") || !s.sendToLights)) this.endTest();
+        this.lights = [1, 2].map(i => {
+            const previous = this.lights && this.lights[i - 1];
+            const name = s["light" + i + "Address"].trim().toLowerCase();
+            const gain = s["gain" + i];
+            if (previous && previous.name === name && !changed("sendToLights")) {
+                if (gain !== previous.gain || changed("gamma") || sourceChanged) previous.lastValues = null;
+                previous.gain = gain;
+                return previous;
+            }
+            if (previous) this.cancelRequests(previous);
+            return { number: i, name, gain, sequence: 0, state: name ? "not connected" : "unused",
+                ready: false, retryAt: 0, pending: false, nextCheck: 0, live: null };
+        });
+        this.nextResolve = 0;
+        if (this.following || this.test || this.requests.length) this.startTimer();
         else this.stopTimer();
-        this.lastSend = -10;
+    }
+    outputFor(light) {
+        if (this.test && light.testing) return testColors[this.test].map(v => v * this.settings.brightness);
+        return this.color;
     }
     status() {
-        return { message: this.message, sendingEnabled: this.settings.sendToLights,
+        let message = this.message;
+        if (this.test) message = this.lights.some(l => l.testing && l.until) ?
+            "Running the five-second " + this.test + " test." : "Waiting for a light to start the " + this.test + " test.";
+        if (!this.persist) message += " Allow storage read and write to remember Follow or Stop across restarts.";
+        return { message, sendingEnabled: this.settings.sendToLights,
             source: this.settings.colorSource, following: this.following,
             requestedSampleRate: this.settings.frameRate, effectiveSampleRate: this.effectiveRate,
-            sample: this.sample, analysis: this.nativeStatus, lights: this.lights.map(l => ({ name: l.name, state: l.state,
-                gain: l.gain, leds: l.leds, preview: this.color ? TheaterColor.hex(this.color, l.gain) : "#000000" })) };
+            sample: this.sample, analysis: this.nativeStatus, lights: this.lights.map(l => {
+                const output = this.outputFor(l);
+                const stale = l.state === "streaming" && this.now - l.checkedAt > 5;
+                return { name: l.name, state: stale ? "sending, confirmation overdue" : l.state,
+                    gain: l.gain, leds: l.leds, live: stale ? null : l.live, firmwareBrightness: l.brightness,
+                    checkedSecondsAgo: l.checkedAt == null || !this.timerRunning ? null : Math.round(this.now - l.checkedAt),
+                    preview: output ? TheaterColor.hex(output, l.gain) : "#000000" };
+            }) };
     }
-    destinations() {
-        const available = this.ajn.network.selections().destinations;
+    invalidate(l, reason, delay = 5) {
+        l.state = reason;
+        l.ready = false;
+        l.live = null;
+        l.leds = l.checkedAt = l.lastValues = l.brightness = null;
+        l.retryAt = this.now + delay;
+        l.needsBrightness = false;
+    }
+    destinations(force = false) {
+        if (!force && this.now < this.nextResolve) return this.connected;
+        this.nextResolve = this.now + 2;
+        const permitted = this.allowed("network.connect");
+        const available = permitted ? this.ajn.network.selections().destinations : [];
+        const resolved = [];
         for (const l of this.lights) {
             if (!l.name) continue;
-            const find = (name, protocol, port) => {
-                const authority = l.name.includes(":") ? "[" + l.name.replace(/^\[|\]$/g, "") + "]" : l.name;
-                const found = available.filter(d => d.name === name && d.protocol === protocol && d.origin === protocol + "://" + authority + ":" + port);
-                if (found.length !== 1) throw new Error("Connect Light " + l.number + " in the addon settings to approve “" + l.name + "”.");
-                return found[0];
-            };
-            l.udp = find(l.udpName, "udp", 4048); l.http = find(l.httpName, "http", 80);
+            const authority = l.name.includes(":") ? "[" + l.name.replace(/^\[|\]$/g, "") + "]" : l.name;
+            const find = (suffix, protocol, port) => available.find(d =>
+                d.name === "hyperk" + l.number + "-" + suffix && d.protocol === protocol &&
+                d.origin === protocol + "://" + authority + ":" + port);
+            const udp = find("ddp", "udp", 4048), http = find("http", "http", 80);
+            const duplicate = udp && resolved.some(other => other.name === l.name ||
+                (udp.addresses[0] && other.udp.addresses[0] === udp.addresses[0]));
+            if (!udp || !http || duplicate) {
+                this.cancelRequests(l);
+                this.invalidate(l, duplicate ? "Both lights point to the same controller. Choose a different address." :
+                    permitted ? "Connect Light " + l.number + " in settings to approve " + l.name + "." :
+                    "Allow network.connect to control lights.", 0);
+                l.udp = l.http = null;
+                l.testing = false;
+                continue;
+            }
+            if (!l.udp || l.udp.id !== udp.id || l.http.id !== http.id) {
+                this.cancelRequests(l);
+                this.invalidate(l, "connected", 0);
+            }
+            l.udp = udp; l.http = http;
+            resolved.push(l);
         }
-        const active = this.lights.filter(l => l.name);
-        if (!active.length) throw new Error("Configure at least one light address and click Connect.");
-        if (active.length === 2 && active[0].name === active[1].name)
-            throw new Error("Select different addresses for the two lights.");
+        if (!resolved.length) {
+            const configured = this.lights.find(l => l.name);
+            this.message = configured ? configured.state : "Configure at least one light address and click Connect.";
+        }
+        this.connected = resolved;
+        return resolved;
     }
-    request(light, phase) {
-        if (light.pending || this.requests.length >= 4 || this.now < light.retryAt) return;
-        const options = ["inspect", "monitor"].includes(phase) ? { path: "/json" } : {
+    networkFailure(l, error) {
+        if (!networkErrors.includes(error.code)) throw error;
+        if (error.code === "network_rate_exceeded") this.networkRetry = this.now + 1;
+        if (error.code === "destination_not_granted") this.nextResolve = 0;
+        this.cancelRequests(l);
+        this.invalidate(l, error.message, 1);
+    }
+    request(l, phase, manual = false) {
+        if (l.pending || this.requests.length >= 4 || this.now < this.networkRetry ||
+            (!manual && this.now < l.retryAt)) return false;
+        const options = phase === "brightness" ? {
             method: "POST", path: "/json/state", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(phase === "brightness" ? { bri: 255 } : { on: true, live: true, bri: 255 }) };
-        const id = this.ajn.network.request(light.http.id, options).requestId;
-        this.requests.push({ id, light, phase, cancelled: false });
-        light.pending = true;
-        if (phase === "inspect") light.state = "checking firmware";
-        if (phase === "power") light.state = "enabling stream";
+            body: JSON.stringify({ bri: 255 })
+        } : { path: "/json" };
+        try {
+            const id = this.ajn.network.request(l.http.id, options).requestId;
+            this.requests.push({ id, light: l, phase, manual });
+            l.pending = true;
+            if (phase === "inspect") l.state = "checking firmware";
+            return true;
+        } catch (error) {
+            this.networkFailure(l, error);
+            return false;
+        }
     }
     pollRequests() {
         for (const r of this.requests.slice()) {
             const response = this.ajn.network.result(r.id);
             if (response.state === "pending") continue;
-            this.requests.splice(this.requests.indexOf(r), 1); r.light.pending = false;
+            this.requests.splice(this.requests.indexOf(r), 1);
             if (r.cancelled) continue;
             const l = r.light;
+            l.pending = false;
+            l.needsBrightness = false;
             if (response.state === "failed" || response.status < 200 || response.status >= 300) {
-                l.state = response.error ? response.error.message : "HTTP " + response.status;
-                if (response.state === "failed" || !["monitor", "brightness"].includes(r.phase)) {
-                    l.ready = false; l.inspected = false;
+                const message = response.error ? response.error.message : "HTTP " + response.status;
+                if (response.state === "failed" || r.phase === "inspect") this.invalidate(l, message);
+                else {
+                    // A temporary HTTP error does not disprove the last valid capabilities.
+                    l.live = null;
+                    l.state = "sending unconfirmed (" + message + ")";
+                    l.nextCheck = this.now + 5;
                 }
-                l.needsBrightness = false; l.nextCheck = l.retryAt = this.now + 5; continue;
+                continue;
             }
-            if (["inspect", "monitor"].includes(r.phase)) {
-                l.nextCheck = this.now + 2;
-                let data;
-                try { data = JSON.parse(new TextDecoder().decode(response.body)); }
-                catch (_) { l.state = "Invalid Hyperk response"; l.ready = false; l.inspected = false; l.retryAt = this.now + 5; continue; }
-                const info = data.info || {}, count = info.leds && info.leds.count;
-                if (r.phase === "monitor") {
-                    // Calibration restores firmware standby brightness. Reclaim only
-                    // the live multiplier after DDP resumes; previews keep control.
-                    const bri = data.state && data.state.bri;
-                    l.needsBrightness = info.live === true && Number.isInteger(bri) && bri !== 255;
-                    continue;
-                }
-                if (info.h16 !== true || !Number.isInteger(count) || count < 1 || count > 480) {
-                    l.state = "Requires Hyperk 16-bit support and 1–480 logical pixels";
-                    l.retryAt = this.now + 5; continue;
-                }
-                l.leds = count; l.inspected = true; l.live = info.live; l.state = "firmware checked";
-            } else {
-                l.ready = true; l.state = "ready"; l.needsBrightness = false;
-                l.nextCheck = this.now + 2;
-                // Resend even a paused, unchanged color with the restored multiplier.
+            l.retryAt = 0;
+            l.nextCheck = this.now + 2;
+            if (r.phase === "brightness") {
                 l.lastValues = null;
+                continue;
             }
+            let data;
+            try { data = JSON.parse(new TextDecoder().decode(response.body)); }
+            catch (error) {
+                if (!(error instanceof SyntaxError)) throw error;
+            }
+            const info = data && data.info, count = info && info.leds && info.leds.count;
+            if (!info || info.h16 !== true || !Number.isInteger(count) || count < 1 || count > 480) {
+                this.invalidate(l, info ? "Requires Hyperk 16-bit support and 1–480 logical pixels" : "Invalid Hyperk response");
+                continue;
+            }
+            if (l.leds !== count) l.lastValues = null;
+            l.leds = count; l.ready = true; l.checkedAt = this.now;
+            l.live = typeof info.live === "boolean" ? info.live : null;
+            const bri = data.state && data.state.bri;
+            l.brightness = Number.isInteger(bri) ? bri : null;
+            // The first DDP push wakes the relay and starts the firmware timeout.
+            // Only claim the brightness multiplier after this stream is live.
+            const started = l.lastSend != null && this.now - l.lastSend < 6 && l.lastValues;
+            l.needsBrightness = !!started && l.live === true && Number.isInteger(bri) && bri !== 255;
+            if (!started) {
+                l.state = "firmware checked";
+                l.nextCheck = this.now + .25;
+            } else l.state = l.live ? "streaming" : l.live === false ?
+                "sending, controller reports inactive" : "sending unconfirmed";
+        }
+        if (this.checking && !this.requests.some(r => r.manual && !r.cancelled)) {
+            this.checking = false;
+            this.message = this.lights.filter(l => l.name).map(l => "Light " + l.number + " — " + l.state).join(". ");
         }
     }
     readObservation() {
         const masked = this.settings.colorSource === "background";
         const capability = this.hostInfo.capabilities[masked ? "playerAnalysis" : "playerFrames"];
         if (!this.sourceApi || !capability || capability.major !== 1) {
-            this.message = masked ? "The native analysis API is unavailable in this host. Use the offline workbench to evaluate masks." :
+            this.message = masked ? "The native analysis API is unavailable. Check player.analysis permission." :
                 "This host does not expose player frames.";
             return null;
         }
         if (this.now >= this.nextDiscover) {
-            this.nextDiscover = this.now + 1;
             const players = this.sourceApi.list();
-            if (this.playerId && !players.some(p => p.playerId === this.playerId)) {
-                this.release(); this.color = null; this.pipeline.reset();
-            }
+            if (this.playerId && !players.some(p => p.playerId === this.playerId)) this.release();
+            this.nextDiscover = this.now + 1;
             if (!this.subscription) {
                 const p = players[this.settings.playerNumber - 1];
                 if (!p) { this.message = "Waiting for the selected AJN player."; return null; }
-                this.subscription = this.sourceApi.subscribe(p.playerId,
-                    { stage: "source", width: 96, height: 54, maxFps: this.effectiveRate }).subscriptionId;
                 this.playerId = p.playerId;
+                this.subscribe(this.effectiveRate);
+                this.subscribedAt = this.now;
             }
             if (masked) {
                 this.nativeStatus = this.sourceApi.status(this.subscription);
-                if (!["ready", "processing"].includes(this.nativeStatus.state)) {
-                    this.message = this.nativeStatus.message || "Native analysis: " + this.nativeStatus.state;
+                const state = this.nativeStatus.state;
+                if (!["ready", "processing"].includes(state)) {
+                    this.message = this.nativeStatus.message || "Native analysis: " + state;
+                    if (state === "waitingForFrame" && !this.sample && this.now - this.subscribedAt > 10)
+                        this.message = "Waiting for a video frame. On CUDA, check the player log and the matching aji_analysis.dll. Background mode also needs the approved model.";
                 }
+                if (["unsupportedFormat", "failed", "modelMissing", "closed"].includes(state)) this.clearScene();
             }
         }
-        if (!this.subscription) return null;
-        if (masked && this.nativeStatus && ["unsupportedFormat", "failed", "modelMissing", "closed"].includes(this.nativeStatus.state)) {
-            this.color = null; this.pipeline.reset(); return null;
-        }
+        if (!this.subscription || this.now < this.nextRead) return null;
+        if (masked && this.nativeStatus && ["unsupportedFormat", "failed", "modelMissing", "closed"].includes(this.nativeStatus.state)) return null;
         const frame = this.sourceApi.read(this.subscription);
         return frame ? (masked ? TheaterAnalysis.observation(frame) : { frame, mask: null }) : null;
+    }
+    subscribe(rate) {
+        const previous = this.subscription;
+        this.subscription = this.sourceApi.subscribe(this.playerId,
+            { stage: "source", width: 96, height: 54, maxFps: rate }).subscriptionId;
+        this.effectiveRate = rate;
+        if (previous) this.unsubscribe(previous);
+    }
+    setOutput(output) {
+        this.color = output.linear;
+        const { frame } = this.observation;
+        this.sample = { frameId: frame.frameId, epoch: frame.epoch, ptsSeconds: frame.ptsSeconds,
+            coverage: output.coverage, source: output.source, state: output.state, color: TheaterColor.hex(output.linear),
+            model: frame.analysis ? frame.analysis.model : null };
     }
     acceptObservation(observation) {
         if (this.settings.colorSource === "background" && !observation.mask) throw new Error("A matching foreground mask is required.");
         const frame = observation.frame;
-        const output = this.pipeline.update(frame, observation.mask, this.now);
-        this.color = output.linear; this.lastSampleAt = this.now;
-        this.sample = { frameId: frame.frameId, epoch: frame.epoch, ptsSeconds: frame.ptsSeconds,
-            coverage: output.coverage, source: output.source, state: output.state, color: TheaterColor.hex(output.linear),
-            model: frame.analysis ? frame.analysis.model : null };
-        this.message = output.source === "whole frame" ? "Following whole-frame color; characters are included." : "Following background color.";
+        this.observation = observation;
+        this.setOutput(this.pipeline.update(frame, observation.mask, this.now));
+        this.lastSampleAt = this.now;
+        this.message = this.sample.source === "whole frame" ? "Following whole-frame color. Characters are included." :
+            "Following background color.";
         this.adjustSampling(frame);
     }
     adjustSampling(frame) {
-        // Only the addon adapts its optional mask workload. Never slow playback
-        // or change the user's saved sampling limit, and never count repeats.
         const age = frame.analysis && frame.analysis.sampleAgeMs;
         if (!this.subscription || !Number.isFinite(age) || age <= 0 || !Number.isFinite(frame.producerDrops)) return;
-        let window = this.rateWindow;
+        const window = this.rateWindow;
         if (!window || window.epoch !== frame.epoch) {
             this.rateWindow = { epoch: frame.epoch, time: this.now, drops: frame.producerDrops,
                 id: frame.frameId, age, count: 1 };
@@ -184,112 +313,172 @@ class TheaterAddon {
         }
         if (window.id === frame.frameId) return;
         window.id = frame.frameId; window.age += age; window.count++;
-        if (this.now - window.time < 2 || window.count < 4) return;
-        const mean = window.age / window.count;
-        if (frame.producerDrops - window.drops > 3 && mean > 800 / this.effectiveRate) {
-            const rate = Math.max(1, Math.min(this.effectiveRate - 1, Math.floor(800 / mean)));
-            if (rate < this.effectiveRate) {
-                const replacement = this.sourceApi.subscribe(this.playerId,
-                    { stage: "source", width: 96, height: 54, maxFps: rate }).subscriptionId;
-                this.sourceApi.unsubscribe(this.subscription);
-                this.subscription = replacement; this.effectiveRate = rate;
-            }
+        const elapsed = this.now - window.time;
+        if (elapsed < 2 || window.count < 4) return;
+        const mean = window.age / window.count, drops = frame.producerDrops - window.drops;
+        const rate = this.effectiveRate;
+        if (drops > 3 && mean > 800 / rate) {
+            if (rate > 1) this.subscribe(Math.max(1, Math.floor(800 / mean)));
+        } else if (rate < this.settings.frameRate && drops === 0 && mean < 500 / rate) {
+            // Require sustained spare capacity before trying a faster subscription.
+            if (elapsed < 6) return;
+            this.subscribe(Math.min(this.settings.frameRate, Math.ceil(rate * 1.5)));
         }
         this.rateWindow = null;
     }
-    send(force = false) {
-        if (!this.settings.sendToLights || !this.color) return;
-        this.destinations();
-        for (const l of this.lights) if (l.name) {
-            if (!l.ready) this.request(l, l.inspected ? "power" : "inspect");
-            else if (l.needsBrightness) this.request(l, "brightness");
-            else if (this.now >= l.nextCheck) this.request(l, "monitor");
+    followFrame() {
+        let observation;
+        try {
+            observation = this.readObservation();
+            if (observation) this.acceptObservation(observation);
+        } catch (error) {
+            if (["player_closed", "player_not_found", "subscription_not_found"].includes(error.code)) {
+                this.release();
+            } else if (["frame_format_unavailable", "frame_unavailable", "analysis_unavailable",
+                "permission_denied", "feature_unavailable", "capacity_exceeded"].includes(error.code)) {
+                // A format can change in the same player. Keep the producer alive.
+                this.clearScene();
+                this.nextRead = this.nextDiscover = this.now + 1;
+            } else if (error instanceof Error && !error.code &&
+                /^(Unsupported |Invalid |A declared|The foreground mask)/.test(error.message)) {
+                this.clearScene();
+            } else throw error;
+            this.message = error.message;
+            return;
         }
-        let sent = false;
-        for (const l of this.lights) if (l.name && l.ready) {
-            const values = TheaterColor.encode(this.color, l.gain, this.settings.gamma);
+        if (!observation && this.color) {
+            if (this.now - this.lastSampleAt > 2 && (!this.nativeStatus || ["ready", "processing"].includes(this.nativeStatus.state)))
+                this.message = "No new frames. Holding the last color (pause/idle).";
+            const output = this.pipeline.advance(this.now);
+            if (output) {
+                this.color = output.linear;
+                this.sample.color = TheaterColor.hex(this.color);
+            }
+        }
+    }
+    send(force = false) {
+        if (!this.settings.sendToLights || (!this.color && !this.test) || this.now < this.networkRetry) return;
+        for (const l of this.destinations()) {
+            const color = this.outputFor(l);
+            if (!color || this.now < l.retryAt) continue;
+            if (!l.ready) {
+                this.request(l, "inspect");
+                continue;
+            }
+            if (l.needsBrightness) this.request(l, "brightness");
+            else if (this.now >= l.nextCheck) this.request(l, "monitor");
+            if (!l.ready) continue;
+            const values = TheaterColor.encode(color, l.gain, this.settings.gamma);
             if (!force && l.lastValues && values.every((v, i) => v === l.lastValues[i]) && this.now - l.lastSend < 2) continue;
             l.sequence = l.sequence % 15 + 1;
-            for (const packet of TheaterColor.packets(values, l.sequence, l.leds))
-                this.ajn.network.sendDatagram(l.udp.id, packet);
+            try {
+                for (const packet of TheaterColor.packets(values, l.sequence, l.leds))
+                    this.ajn.network.sendDatagram(l.udp.id, packet);
+            } catch (error) {
+                this.networkFailure(l, error);
+                if (this.now < this.networkRetry) break;
+                continue;
+            }
+            if (l.testing && !l.until) l.until = this.now + 5;
+            if (l.state === "firmware checked") {
+                l.state = "sending, waiting for confirmation";
+                l.live = null;
+                l.nextCheck = this.now + .25;
+            }
             l.lastValues = values; l.lastSend = this.now;
-            l.state = "streaming";
-            sent = true;
         }
-        if (sent) this.lastSend = this.now;
+    }
+    endTest(expiredOnly = false) {
+        if (!this.test) return;
+        for (const l of this.lights) {
+            if (!l.testing || (expiredOnly && this.now < (l.until || this.testDeadline))) continue;
+            l.testing = false;
+            l.lastValues = null;
+            if (!this.following || !this.color) {
+                this.cancelRequests(l);
+                this.invalidate(l, l.until ? "test ended, waiting for firmware standby" : l.state, 0);
+            }
+        }
+        if (this.lights.some(l => l.testing)) return;
+        this.test = null;
+        if (!this.following) this.message = "Test ended. Sending remains stopped. Standby can take 6.5 seconds.";
     }
     tick(elapsedMs) {
         this.now = this.timerOrigin + elapsedMs / 1000;
         this.pollRequests();
-        if (this.testUntil > this.now) { this.send(true); return; }
-        if (this.testUntil) { this.testUntil = 0; this.color = null; this.pipeline.reset(); }
-        if (!this.following) {
-            if (!this.requests.length) this.stopTimer();
-            return;
-        }
-        let observation;
-        try { observation = this.readObservation(); }
-        catch (error) {
-            if (!["player_closed", "player_not_found", "frame_format_unavailable", "frame_unavailable", "analysis_unavailable"].includes(error.code)) throw error;
-            this.release(); this.color = null; this.message = error.message; return;
-        }
-        if (observation) this.acceptObservation(observation);
-        else if (this.color && this.now - this.lastSampleAt > 2 && (!this.nativeStatus || ["ready", "processing"].includes(this.nativeStatus.state)))
-            this.message = "No new frames; holding the last color (pause/idle).";
-        if (this.color) {
-            const output = this.pipeline.advance(this.now);
-            if (output) { this.color = output.linear; if (this.sample) this.sample.color = TheaterColor.hex(this.color); }
-        }
+        if (this.following) this.followFrame();
+        this.endTest(true);
         this.send();
+        if (!this.test && !this.color) {
+            for (const l of this.lights) if (l.lastValues) {
+                this.cancelRequests(l);
+                this.invalidate(l, "waiting for video", 0);
+            }
+        }
+        if (!this.following && !this.test && !this.requests.length) this.stopTimer();
+    }
+    stop() {
+        this.following = this.checking = false;
+        this.endTest();
+        this.stopTimer();
+        this.release();
+        this.cancelRequests();
+        this.networkRetry = 0;
+        for (const l of this.lights) this.invalidate(l, "stopped", 0);
+        this.message = "Sending stopped. The lights return to firmware standby after the stream times out.";
+        if (this.persist) this.ajn.storage.set("following", false);
     }
     action(id) {
         if (id === "status") return this.status();
-        if (id === "destinations") return this.ajn.network.selections();
-        if (id === "stop") {
-            this.following = false; this.testUntil = 0; this.color = null;
-            this.ajn.storage.set("following", false); this.stopTimer();
-            this.release(); this.cancelRequests();
-            for (const l of this.lights) { l.ready = false; l.inspected = false; l.state = "stopped"; }
-            this.message = "Sending stopped; the lights will use their firmware standby setting.";
-        } else if (id === "follow") {
-            this.release(); this.following = true; this.nextDiscover = 0;
-            this.ajn.storage.set("following", true); this.startTimer();
+        if (id === "stop") this.stop();
+        else if (id === "follow") {
+            const restoring = this.following && this.color;
+            this.endTest();
+            if (!restoring || this.effectiveRate !== this.settings.frameRate) this.release();
+            this.following = true;
+            if (this.persist) this.ajn.storage.set("following", true);
+            this.startTimer();
             this.message = "Following enabled.";
-        }
-        else if (id === "inspect") {
-            this.startTimer();
-            this.destinations();
-            for (const l of this.lights) if (l.name) this.request(l, "inspect");
-            this.message = "Checking firmware. This action does not power the lights on.";
-        } else if (["neutral", "warm", "cool"].includes(id)) {
-            if (!this.settings.sendToLights) return { message: "Enable Send colors to the lights in settings before a physical light test. The offline workbench has virtual previews." };
-            const c = { neutral: [1, 1, 1], warm: [1, .22, .04], cool: [.06, .2, 1] }[id];
-            this.color = c.map(v => v * this.settings.brightness);
-            this.testUntil = this.now + 5; this.send(true);
-            this.startTimer();
-            this.message = "Five-second " + id + " test, then return to the prior playback mode.";
+            if (this.color) this.send(true);
+        } else if (id === "destinations") {
+            if (this.allowed("network.connect")) return this.ajn.network.selections();
+            this.message = "Allow network.connect to see approved connections.";
+        } else if (id === "inspect" || ["neutral", "warm", "cool"].includes(id)) {
+            if (id !== "inspect" && !this.settings.sendToLights)
+                return { message: "Enable Send colors to the lights in settings before a physical light test." };
+            this.pollRequests();
+            const lights = this.destinations(true);
+            if (!lights.length) return this.status();
+            if (id === "inspect") {
+                let queued = 0;
+                for (const l of lights) if (this.request(l, "inspect", true)) queued++;
+                if (queued) this.checking = true;
+                this.message = queued ? "Checking firmware without powering the lights." :
+                    "No new check was queued. A request is pending or the network is busy.";
+            } else {
+                this.test = id;
+                this.testDeadline = this.now + 16;
+                for (const l of lights) {
+                    l.testing = true;
+                    l.until = 0;
+                    l.retryAt = 0;
+                }
+                this.send(true);
+            }
+            if (this.test || this.requests.length) this.startTimer();
         }
         return this.status();
     }
     event(event) {
-        if (event.name === "start" && event.data && event.data.reason === "manual") this.action("follow");
+        if (event.name === "start" && event.data && event.data.reason === "manual") return this.action("follow");
         if (event.name === "settings.changed") { this.configure(); return this.status(); }
         if (event.name === "stop") {
-            if (event.data && event.data.reason === "disabled") this.ajn.storage.set("following", false);
-            this.release(); this.cancelRequests(); this.stopTimer(); return;
+            if (event.data && event.data.reason === "disabled") this.stop();
+            else { this.release(); this.cancelRequests(); this.stopTimer(); }
+            return;
         }
         if (event.name === "timer" && event.data.timerId === "lighting") {
-            try { this.tick(event.data.elapsedMs); }
-            catch (error) {
-                if (["permission_denied", "destination_not_granted", "rate_limited", "capacity_exceeded", "bandwidth_exceeded"].includes(error.code)) {
-                    this.message = error.message; return;
-                }
-                // Configuration/input errors are visible; unexpected programmer errors propagate.
-                if (error instanceof Error && !error.code && /^(Connect |Select different|Configure at least|Unsupported |Invalid |A declared)/.test(error.message)) {
-                    this.color = null; this.message = error.message; return;
-                }
-                throw error;
-            }
+            this.tick(event.data.elapsedMs);
             return;
         }
         if (event.name === "action") return this.action(event.data.id);

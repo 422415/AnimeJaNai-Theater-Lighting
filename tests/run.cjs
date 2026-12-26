@@ -165,13 +165,18 @@ test('DDP encoding preserves per-light linear gain and packet boundaries', () =>
 function host(changes={}) {
     const values=Object.fromEntries(Object.entries(manifest.settings).map(([k,v])=>[k,v.default]));Object.assign(values,{light1Address:'hyperk1.local',light2Address:'hyperl2.local'},changes);
     const calls=[], replies={}, active=new Map(), storage=new Map();let serial=0;
-    const firmware=Object.fromEntries([1,2].map(i=>['http'+i,{state:{bri:255},info:{h16:true,live:true,leds:{count:64}}}]));
-    const destinations=[1,2].flatMap(i=>[{id:'udp'+i,name:`hyperk${i}-ddp`,protocol:'udp',origin:`udp://${values['light'+i+'Address']}:4048`}, {id:'http'+i,name:`hyperk${i}-http`,protocol:'http',origin:`http://${values['light'+i+'Address']}:80`}]);
-    const ajn={ settings:{get:()=>values},storage:{get:key=>storage.get(key)??null,set:(key,value)=>storage.set(key,value)},info:()=>({capabilities:{playerFrames:{major:1,minor:0}}}),
+    const firmware=Object.fromEntries([1,2].map(i=>['http'+i,{state:{bri:90},info:{h16:true,live:false,leds:{count:64}}}]));
+    const destinations=[1,2].flatMap(i=>[{id:'udp'+i,name:`hyperk${i}-ddp`,protocol:'udp',addresses:['192.0.2.'+i],origin:`udp://${values['light'+i+'Address']}:4048`}, {id:'http'+i,name:`hyperk${i}-http`,protocol:'http',origin:`http://${values['light'+i+'Address']}:80`}]);
+    const ajn={ settings:{get:()=>values},storage:{get:key=>storage.get(key)??null,set:(key,value)=>storage.set(key,value)},info:()=>({permissions:manifest.permissions,capabilities:{playerFrames:{major:1,minor:0}}}),
         timers:{set(){},clear(){}},playerFrames:{list:()=>[{playerId:'player'}],subscribe:()=>({subscriptionId:'sub'}),unsubscribe:()=>calls.push('unsubscribe'),read:()=>null},
         network:{selections:()=>({destinations}),request:(id,options)=>{const r='r'+(++serial);calls.push({id,options});active.set(r,{id,options});return {requestId:r};},
             result:id=>{const v=replies[id]||{state:'pending'};if(v.state!=='pending')active.delete(id);return v;},
-            cancel:id=>{replies[id]={state:'failed',error:{message:'cancelled'}};},sendDatagram:(id,bytes)=>{calls.push({udp:id,bytes});return {bytesSent:bytes.length};}}};
+            cancel:id=>{replies[id]={state:'failed',error:{message:'cancelled'}};},
+            sendDatagram:(id,bytes)=>{
+                const controller=firmware[id.replace('udp','http')];
+                if(controller && !controller.calibrating && (bytes[0]&1))controller.info.live=true;
+                calls.push({udp:id,bytes});return {bytesSent:bytes.length};
+            }}};
     function complete(status=200, destination=null) { for(const [request,{id,options}] of active) {
         if(destination && id!==destination) continue;
         if(status===0) {replies[request]={state:'failed',error:{message:'Controller unreachable'}};continue;}
@@ -203,7 +208,7 @@ test('one hostname selects both endpoints and a changed address needs Connect ag
     assert.equal(addon.lights[1].http.origin,'http://hyperl2.local:80');
     assert.equal(addon.lights[1].udp.origin,'udp://hyperl2.local:4048');
     h.values.light1Address='another.local';addon.configure();
-    assert.throws(()=>addon.destinations(),/Connect Light 1/);
+    assert.equal(addon.destinations().length,1);assert.match(addon.lights[0].state,/Connect Light 1/);
 });
 test('whole-frame mode requests source frames before upscaling',()=>{
     const h=host({colorSource:'whole-frame'});let requested;
@@ -227,57 +232,64 @@ test('default startup and firmware status action never power lights on',()=>{
     addon.action('inspect');h.complete();addon.tick(100);assert(h.calls.every(x=>!x.options||x.options.path==='/json'));
     assert(addon.message.includes('native analysis'));
 });
-test('armed output checks firmware, powers once, then sends 16-bit colors',()=>{
+test('armed output starts the DDP timeout before raising the confirmed live brightness',()=>{
     const h=host({sendToLights:true,colorSource:'whole-frame'}),addon=new TheaterAddon(h.ajn);
     addon.acceptObservation(sample('night'));addon.send(true);h.complete();addon.tick(50);
-    h.complete();addon.tick(100);
-    assert.equal(h.calls.filter(x=>x.options&&x.options.method==='POST').length,2);
     assert.equal(h.calls.filter(x=>x.udp).length,2);
+    assert(!h.calls.some(x=>x.options?.method==='POST'));
+    addon.tick(350); h.complete(); addon.tick(400);
+    const posts=h.calls.filter(x=>x.options?.method==='POST');
+    assert.equal(posts.length,2);
+    assert(posts.every(x=>x.options.body==='{"bri":255}'));
+    h.complete();addon.tick(450);
     assert(h.calls.filter(x=>x.udp).every(x=>x.bytes[2]===0x0c));
     addon.tick(2200);assert.equal(h.calls.filter(x=>x.options&&x.options.method==='POST').length,2);
 });
 function streamingHost() {
     const h=host({sendToLights:true,colorSource:'whole-frame'}),addon=new TheaterAddon(h.ajn);
-    addon.acceptObservation(sample('night'));addon.send();h.complete();addon.tick(50);h.complete();addon.tick(100);
+    addon.acceptObservation(sample('night'));addon.send();h.complete();addon.tick(50);
+    addon.tick(310);h.complete();addon.tick(350);h.complete();addon.tick(390);
     return {h,addon};
 }
 test('neutral test uses playback brightness and light balance without a hidden extra dimmer',()=>{
     const {h,addon}=streamingHost();addon.action('neutral');
-    assert.deepEqual(addon.color,[.25,.25,.25]);
-    addon.lights.forEach(l=>assert.deepEqual(l.lastValues,C.encode(addon.color,l.gain,addon.settings.gamma)));
+    assert.deepEqual(addon.outputFor(addon.lights[0]),[.25,.25,.25]);
+    addon.lights.forEach(l=>assert.deepEqual(l.lastValues,C.encode(addon.outputFor(l),l.gain,addon.settings.gamma)));
 });
 test('calibration brightness reset recovers independently without restarting or changing saved calibration',()=>{
     const {h,addon}=streamingHost(),initial=C.encode(addon.color,addon.lights[0].gain,addon.settings.gamma);
     h.firmware.http1.state.bri=32;
-    addon.tick(2200);h.complete();addon.tick(2233);
+    addon.tick(2600);h.complete();addon.tick(2633);
     const posts=h.calls.filter(x=>x.options&&x.options.method==='POST');
     assert.equal(posts.length,3);assert.equal(posts[2].id,'http1');
     assert.deepEqual(JSON.parse(posts[2].options.body),{bri:255});
     const sends=h.calls.filter(x=>x.udp).length;
-    h.complete();addon.tick(2266);
+    h.complete();addon.tick(2666);
     assert.equal(h.firmware.http1.state.bri,255);
     assert.equal(h.calls.filter(x=>x.udp).length,sends+1);
     assert.deepEqual(addon.lights[0].lastValues,initial);
-    addon.tick(4300);h.complete();addon.tick(4333);
+    addon.tick(4700);h.complete();addon.tick(4733);
     assert.equal(h.calls.filter(x=>x.options&&x.options.method==='POST').length,3);
 });
 test('firmware calibration preview retains control until the live stream resumes',()=>{
     const {h,addon}=streamingHost();
+    h.firmware.http1.calibrating=true;
     h.firmware.http1.state.bri=20;h.firmware.http1.info.live=false;
-    addon.tick(2200);h.complete();addon.tick(2233);
+    addon.tick(2600);h.complete();addon.tick(2633);
     assert.equal(h.calls.filter(x=>x.options&&x.options.method==='POST').length,2);
-    h.firmware.http1.info.live=true;
-    addon.tick(4300);h.complete();addon.tick(4333);h.complete();addon.tick(4366);
+    assert.match(addon.lights[0].state,/inactive/);
+    h.firmware.http1.calibrating=false;
+    addon.tick(4700);h.complete();addon.tick(4733);h.complete();addon.tick(4766);
     assert.equal(h.firmware.http1.state.bri,255);
 });
 test('a failed brightness check keeps streaming and Stop cancels monitoring',()=>{
     const {h,addon}=streamingHost();
-    addon.tick(2200);h.complete(503);addon.tick(2233);
+    addon.tick(2600);h.complete(503);addon.tick(2633);
     assert(addon.lights.every(l=>l.ready));
-    const sends=h.calls.filter(x=>x.udp).length;addon.tick(4300);
+    const sends=h.calls.filter(x=>x.udp).length;addon.tick(4700);
     assert.equal(h.calls.filter(x=>x.udp).length,sends+2);
-    addon.tick(7300);addon.action('stop');const calls=h.calls.length;
-    addon.tick(7400);addon.tick(10000);assert.equal(h.calls.length,calls);
+    addon.tick(7700);addon.action('stop');const calls=h.calls.length;
+    addon.tick(7800);addon.tick(10400);assert.equal(h.calls.length,calls);
 });
 test('stop releases observation, cancels requests, and ceases keepalive',()=>{
     const h=host({sendToLights:true,colorSource:'whole-frame'}),addon=new TheaterAddon(h.ajn);
@@ -294,20 +306,20 @@ test('native analysis decodes little-endian soft masks and rejects mismatched ge
     f.analysis={model:'skytnt.anime-seg.isnetis.v1',format:'unorm16le',foreground:1,width:f.width,height:f.height,stride:f.width*2};
     const view=new DataView(f.mask.buffer);for(let i=0;i<s.mask.values.length;i++)view.setUint16(i*2,s.mask.values[i]?65535:0,true);
     const o=TheaterAnalysis.observation(f);assert.deepEqual(o.mask.values,s.mask.values);
-    const h=host();h.ajn.info=()=>({capabilities:{playerAnalysis:{major:1,minor:0}}});
+    const h=host();h.ajn.info=()=>({permissions:manifest.permissions,capabilities:{playerAnalysis:{major:1,minor:0}}});
     h.ajn.playerAnalysis={...h.ajn.playerFrames,status:()=>({state:'ready'}),read:()=>f};
     const addon=new TheaterAddon(h.ajn);addon.tick(80);assert.equal(addon.sample.source,'background');
     assert.equal(h.calls.length,0);addon.action('stop');assert(h.calls.includes('unsubscribe'));
     f.analysis.width--;assert.throws(()=>TheaterAnalysis.observation(f),/Invalid matched/);
 });
-test('a failed controller heartbeat stays offline until firmware and power are confirmed again',()=>{
+test('a failed controller heartbeat stays offline until firmware is confirmed again',()=>{
     const {h,addon}=streamingHost();
     addon.now=3;addon.send();h.complete(0);addon.tick(3033);
     assert(addon.lights.every(l=>!l.ready && l.state==='Controller unreachable'));
     const before=h.calls.filter(c=>c.udp).length;
     addon.tick(4000);assert.equal(h.calls.filter(c=>c.udp).length,before);
     addon.tick(8100);h.complete();addon.tick(8133);h.complete();addon.tick(8166);
-    assert(addon.lights.every(l=>l.ready && l.state==='streaming'));
+    assert(addon.lights.every(l=>l.ready && l.lastValues));
 });
 
 test('a recovered light resumes with the healthy light after Stop and a fresh Follow timer',()=>{
@@ -315,12 +327,12 @@ test('a recovered light resumes with the healthy light after Stop and a fresh Fo
     addon.tick(120000);h.complete(0,'http1');h.complete(200,'http2');addon.tick(120033);
     assert(!addon.lights[0].ready && addon.lights[1].ready);
     addon.tick(125100);h.complete();addon.tick(125133);h.complete();addon.tick(125166);
-    assert(addon.lights.every(l=>l.ready && l.state==='streaming'));
+    assert(addon.lights.every(l=>l.ready && l.lastValues));
     addon.action('stop');addon.action('follow');
     h.ajn.playerFrames.read=()=>sample('night','2').frame;
     // The host's elapsedMs restarts at zero whenever a timer is created.
     addon.tick(33);h.complete();addon.tick(66);h.complete();addon.tick(99);
-    assert(addon.lights.every(l=>l.ready && l.state==='streaming'));
+    assert(addon.lights.every(l=>l.ready && l.lastValues));
     const sent=h.calls.filter(c=>c.udp).length;
     addon.tick(2200);h.complete();addon.tick(2233);
     assert(h.calls.filter(c=>c.udp).length>=sent+2, 'both lights keep sending after recovery');
@@ -338,7 +350,7 @@ test('Stop persists across player activation and explicit Follow or Start resume
 });
 test('overloaded masks lower their requested rate without resetting colors or the saved limit',()=>{
     const h=host({frameRate:30}), rates=[];
-    h.ajn.info=()=>({capabilities:{playerAnalysis:{major:1,minor:0}}});
+    h.ajn.info=()=>({permissions:manifest.permissions,capabilities:{playerAnalysis:{major:1,minor:0}}});
     h.ajn.playerAnalysis={...h.ajn.playerFrames,
         subscribe:(_,request)=>{rates.push(request.maxFps);return {subscriptionId:'s'+rates.length};},status:()=>({state:'ready'})};
     const addon=new TheaterAddon(h.ajn);addon.tick(0);
@@ -349,6 +361,131 @@ test('overloaded masks lower their requested rate without resetting colors or th
     assert.deepEqual(rates,[30,13]);assert.equal(addon.effectiveRate,13);
     assert.equal(h.values.frameRate,30);assert.equal(addon.color,color);
     assert(h.calls.includes('unsubscribe'));
+    for(let i=0;i<17;i++){
+        addon.now=3+i*.4;addon.adjustSampling({epoch:'2',frameId:String(i),producerDrops:0,analysis:{sampleAgeMs:1}});
+    }
+    assert(addon.effectiveRate>13 && addon.effectiveRate<=30);
+    addon.action('stop');addon.action('follow');assert.equal(addon.effectiveRate,30);
+});
+test('one LSB across a palette bin cannot create false cuts',()=>{
+    const p=new C.Pipeline({saturation:1.5}), colors=new Set();
+    const {frame}=scenes.make('black',96,54,'0','a');
+    frame.color.transfer='bt.1886';
+    for(let i=0;i<5184;i++) frame.pixels.set([...(i<1581?[219,79,43]:i<4095?[55,214,113]:[197,84,171]),255],i*4);
+    for(let n=0;n<12;n++){
+        frame.frameId=String(n);
+        frame.pixels[4*1580+1]=79+((n>>2)&1);
+        const out=p.update(frame,null,n/12);
+        assert(!out.cut); colors.add(C.hex(out.linear));
+    }
+    assert.equal(colors.size,1);
+});
+test('a moving new scene clears flash suppression within three samples',()=>{
+    const p=new C.Pipeline(), a=sample('night');
+    p.update(a.frame,a.mask,0);
+    for(let i=1;i<=3;i++){
+        const s=solid(Array(3).fill(i%2?160:200));
+        s.frame.frameId='new'+i;
+        const out=p.update(s.frame,null,i/12);
+        if(i===3) assert(out.cut);
+    }
+    assert(C.luminance(p.advance(.5).linear)>.03);
+});
+test('a flash over a neutralized close-up cannot renew the old hue',()=>{
+    const p=new C.Pipeline({closeupHold:.3}), a=sample('night');
+    p.update(a.frame,a.mask,0);
+    for(let i=1;i<=64;i++){
+        const s=sample('closeup',String(i+1));
+        p.update(s.frame,s.mask,i/10);
+    }
+    const before=p.lastResult.linear, flash=sample('flash','flash');
+    p.update(flash.frame,flash.mask,6.5);
+    const close=sample('closeup','return'), out=p.update(close.frame,close.mask,6.6);
+    assert.equal(out.state,'fading to neutral');
+    out.linear.forEach((c,i)=>near(c,before[i],1e-4));
+});
+test('a one-step BT.1886 shadow change keeps its hue near the floor',()=>{
+    const result=[10,11].map(r=>{
+        const s=solid([r,7,4]);s.frame.color.transfer='bt.1886';
+        return new C.Pipeline({minimumLightLevel:.02,saturation:1.5}).update(s.frame,null,0).linear;
+    });
+    assert(result[0][0]>result[0][2]);
+    assert(Math.hypot(...C.toLab(result[0]).map((x,i)=>x-C.toLab(result[1])[i]))<.02);
+});
+test('one broken UDP destination does not stop the other light',()=>{
+    const {h,addon}=streamingHost(),send=h.ajn.network.sendDatagram;
+    h.ajn.network.sendDatagram=(id,bytes)=>{
+        if(id==='udp1') throw Object.assign(new Error('offline'),{code:'network_unavailable'});
+        send(id,bytes);
+    };
+    const before=h.calls.length;
+    addon.send(true);
+    assert.equal(addon.lights[0].state,'offline');
+    assert.deepEqual(h.calls.slice(before).filter(c=>c.udp).map(c=>c.udp),['udp2']);
+});
+test('address aliases cannot send competing gains to one controller',()=>{
+    const h=host({sendToLights:true,colorSource:'whole-frame'}),addon=new TheaterAddon(h.ajn);
+    h.destinations[2].addresses=h.destinations[0].addresses;
+    addon.acceptObservation(sample('night'));addon.send();h.complete();addon.tick(50);
+    assert.deepEqual(h.calls.filter(c=>c.udp).map(c=>c.udp),['udp1']);
+    assert.match(addon.lights[1].state,/same controller/);
+});
+test('a monitor rechecks count and 16-bit support before the next send',()=>{
+    const {h,addon}=streamingHost();
+    h.firmware.http1.info.leds.count=240;
+    h.firmware.http2.info.h16=false;
+    addon.tick(2500);h.complete();addon.tick(2550);
+    const count=h.calls.length;addon.send(true);
+    const next=h.calls.slice(count).filter(c=>c.udp);
+    assert.deepEqual(next.map(c=>[c.udp,c.bytes.length]),[['udp1',1450]]);
+    assert.equal(addon.lights[1].ready,false);
+    h.firmware.http1=null;addon.action('inspect');h.complete();addon.tick(2600);
+    assert.equal(addon.lights[0].ready,false);
+});
+test('a stopped manual recheck bypasses the paused automatic retry clock',()=>{
+    const h=host(),addon=new TheaterAddon(h.ajn);
+    addon.action('stop');addon.action('inspect');h.complete(503);addon.tick(50);
+    const n=h.calls.length;
+    addon.action('inspect');assert.equal(h.calls.length,n+2);
+    h.complete();addon.tick(33);assert(addon.lights.every(l=>l.ready));
+    assert.match(addon.status().message,/firmware checked/);
+    assert(!addon.timerRunning);
+});
+test('output tuning while paused reuses the frame, session and subscription',()=>{
+    const {h,addon}=streamingHost(), id=addon.sample.frameId, session=addon.lights[0], n=h.calls.length;
+    h.values.brightness=.46;h.values.saturation=1.2;
+    const status=addon.event({name:'settings.changed'});
+    addon.tick(420);
+    assert.equal(status.sample.frameId,id);assert.equal(session,addon.lights[0]);
+    assert.notEqual(status.sample.color,'#000000');
+    assert.deepEqual(h.calls.slice(n).map(c=>c.udp),['udp1','udp2']);
+});
+test('a paused test restores the scene on timeout or Follow',()=>{
+    const {h,addon}=streamingHost(), before=addon.lights[0].lastValues;
+    addon.action('warm');assert.notDeepEqual(addon.lights[0].lastValues,before);
+    addon.tick(5400);
+    assert.deepEqual(addon.lights[0].lastValues,before);
+    addon.action('cool');addon.action('follow');
+    assert.deepEqual(addon.lights[0].lastValues,before);
+    assert.equal(addon.test,null);
+});
+test('test duration starts on first DDP and Stop prevents late requests from turning lights on',()=>{
+    const h=host({sendToLights:true}), addon=new TheaterAddon(h.ajn);
+    addon.action('stop');addon.action('neutral');
+    addon.tick(5100);assert.equal(h.calls.filter(c=>c.udp).length,0);
+    h.complete();addon.tick(5400);
+    assert.equal(h.calls.filter(c=>c.udp).length,2);
+    addon.tick(10000);assert(addon.test);
+    addon.action('stop');h.complete();addon.tick(10500);
+    assert.equal(addon.test,null);assert(!h.calls.some(c=>c.options?.method==='POST'));
+});
+test('persistent format errors reuse the subscription and recover when the input changes',()=>{
+    const h=host({colorSource:'whole-frame'}), addon=new TheaterAddon(h.ajn);
+    h.ajn.playerFrames.read=()=>{throw Object.assign(new Error('unsupported'),{code:'frame_format_unavailable'});};
+    for(let i=0;i<5;i++)addon.tick(1100*i);
+    assert(!h.calls.includes('unsubscribe'));assert.equal(addon.sample,null);
+    h.ajn.playerFrames.read=()=>sample('day').frame;
+    addon.tick(5600);assert.equal(addon.sample.source,'whole frame');
 });
 let failed=0;
 for(const [name,fn] of tests) { try{fn();console.log('PASS '+name);}catch(e){failed++;console.error('FAIL '+name+'\n'+e.stack);} }

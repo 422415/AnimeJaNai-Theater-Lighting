@@ -63,15 +63,16 @@ var TheaterColor = (() => {
         if (transfer === "gamma2.8") return value ** 2.8;
         throw new Error("Unsupported transfer: " + transfer + ". Supply normalized SDR pixels.");
     }
-    function to709(rgb, primaries) {
-        if (primaries === "bt.709" || primaries === "bt709") return rgb;
+    let lastTransfer, transferTable;
+    function to709Matrix(primaries) {
+        if (primaries === "bt.709" || primaries === "bt709") return null;
         // D65 SMPTE-C / EBU primaries -> linear Rec.709. Never relabel HDR as SDR.
         const m = primaries === "bt.601-525" ?
             [[.939542, .050181, .010277], [.017772, .965793, .016435], [-.001622, -.004371, 1.005993]] :
             primaries === "bt.601-625" ?
             [[1.044043, -.044043, 0], [0, 1, 0], [0, .011793, .988207]] : null;
         if (!m) throw new Error("Unsupported primaries: " + primaries);
-        return m.map(row => Math.max(0, row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2]));
+        return m;
     }
     function validate(frame, mask) {
         const { width: w, height: h } = frame;
@@ -88,13 +89,18 @@ var TheaterColor = (() => {
         validate(frame, mask);
         const cfg = Object.assign({}, defaults, options), w = frame.width, h = frame.height;
         const rgb = [], pixels = frame.pixels, swap = frame.format === "bgra8";
-        const table = Array.from({ length: 256 }, (_, i) => decodeTransfer(i / 255, frame.color.transfer));
-        let totalY = 0, blackCount = 0;
+        const matrix = to709Matrix(frame.color.primaries);
+        if (!transferTable || lastTransfer !== frame.color.transfer) {
+            transferTable = Array.from({ length: 256 }, (_, i) => decodeTransfer(i / 255, frame.color.transfer));
+            lastTransfer = frame.color.transfer;
+        }
+        const table = transferTable;
+        let totalY = 0;
         for (let i = 0; i < w * h; i++) {
-            const color = to709([table[pixels[4 * i + (swap ? 2 : 0)]], table[pixels[4 * i + 1]],
-                table[pixels[4 * i + (swap ? 0 : 2)]]], frame.color.primaries);
+            const r = table[pixels[4 * i + (swap ? 2 : 0)]], g = table[pixels[4 * i + 1]],
+                b = table[pixels[4 * i + (swap ? 0 : 2)]];
+            const color = matrix ? matrix.map(row => Math.max(0, row[0]*r + row[1]*g + row[2]*b)) : [r, g, b];
             rgb.push(color); totalY += luminance(color);
-            if (Math.max(...color) < .0005) blackCount++;
         }
         // Only paired near-black borders are cropped; an all-black image remains measurable.
         const darkRow = y => {
@@ -114,7 +120,7 @@ var TheaterColor = (() => {
         if (left < 2) left = 0;
         const activeArea = (w - 2 * left) * (h - 2 * top);
         let areaWeight = 0, weightedY = 0, sumY = 0;
-        const points = [], histogram = new Float64Array(24), bins = new Array(4096), occupied = [];
+        const points = [], bins = new Array(4096), occupied = [];
         for (let y = top; y < h - top; y++) for (let x = left; x < w - left; x++) {
             const i = y * w + x, lum = luminance(rgb[i]);
             let foreground = 0;
@@ -129,7 +135,6 @@ var TheaterColor = (() => {
             }
             const weight = (1 - foreground) ** 2;
             areaWeight += weight; weightedY += weight * lum; sumY += lum;
-            histogram[Math.min(23, Math.floor(Math.cbrt(lum) * 24))] += 1 / activeArea;
             if (weight > 0) {
                 // Merge nearby encoded colors before clustering. Keep each bin's true
                 // linear mean and area, so this does not brighten dark pixels or give
@@ -141,11 +146,12 @@ var TheaterColor = (() => {
             }
         }
         const coverage = areaWeight / activeArea, fullY = sumY / activeArea;
-        const black = blackCount / (w * h) > .98 && totalY / (w * h) < .0005;
-        if (black) return { linear: [0, 0, 0], coverage, confidence: 1, black: true,
-            histogram, luminance: 0, palette: [], source: mask ? "background" : "whole frame" };
+        if (totalY === 0) return { linear: [0, 0, 0], coverage, confidence: 1, black: true,
+            luminance: 0, palette: [], source: mask ? "background" : "whole frame" };
         if (coverage < cfg.minCoverage || !occupied.length) return { linear: null, coverage,
-            confidence: 0, black: false, histogram, luminance: fullY, palette: [], source: "background unavailable" };
+            confidence: 0, black: false, luminance: fullY, palette: [], source: "background unavailable" };
+        // Fix tie breaking independently of the order in which colors appear.
+        occupied.sort((a, b) => a - b);
         for (const key of occupied) {
             const bin = bins[key];
             points.push({ lab: toLab([bin[0] / bin[3], bin[1] / bin[3], bin[2] / bin[3]]), weight: bin[3] });
@@ -154,8 +160,10 @@ var TheaterColor = (() => {
         // Area-weighted perceptual palette. Bright pinpoints do not get extra votes.
         const mean = [0, 0, 0];
         for (const p of points) for (let j = 0; j < 3; j++) mean[j] += p.lab[j] * p.weight / areaWeight;
-        const centers = [mean];
-        for (let k = 1; k < 3; k++) {
+        // An invented center at the global mean can remain empty and collapse
+        // two distinct colors into one cluster when a single pixel changes.
+        const centers = [points.reduce((a, b) => b.weight > a.weight ? b : a).lab];
+        for (let k = 1; k < Math.min(3, points.length); k++) {
             let winner = points[0], best = -1;
             for (const p of points) {
                 let nearest = Infinity;
@@ -170,14 +178,14 @@ var TheaterColor = (() => {
             counts = [0, 0, 0]; sums = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
             for (const p of points) {
                 let at = 0, nearest = Infinity;
-                for (let k = 0; k < 3; k++) {
+                for (let k = 0; k < centers.length; k++) {
                     const d = distanceSquared(p.lab, centers[k]);
                     if (d < nearest) { nearest = d; at = k; }
                 }
                 counts[at] += p.weight;
                 for (let j = 0; j < 3; j++) sums[at][j] += p.lab[j] * p.weight;
             }
-            for (let k = 0; k < 3; k++) if (counts[k]) centers[k] = sums[k].map(v => v / counts[k]);
+            for (let k = 0; k < centers.length; k++) if (counts[k]) centers[k] = sums[k].map(v => v / counts[k]);
         }
         const palette = centers.map((lab, i) => ({ lab, share: counts[i] / areaWeight }))
             .filter(p => p.share > .001).sort((a, b) => b.share - a.share);
@@ -198,8 +206,11 @@ var TheaterColor = (() => {
         if (currentY > 1e-9) linear = linear.map(v => v * targetY / currentY);
         const peak = Math.max(1, ...linear);
         linear = linear.map(v => v / peak);
+        // Suppress chroma noise gradually before the floor lifts it into view.
+        const u = clamp(targetY / .001);
+        if (u < 1) linear = mix([targetY, targetY, targetY], linear, u * u * (3 - 2 * u));
         return { linear, coverage, confidence: clamp(coverage / .3), black: false,
-            histogram, luminance: targetY, palette, source: mask ? "background" : "whole frame" };
+            luminance: targetY, palette, source: mask ? "background" : "whole frame" };
     }
 
     class Pipeline {
@@ -207,10 +218,10 @@ var TheaterColor = (() => {
         reset() { this.state = null; this.lastTime = null; this.epoch = null; this.pending = null;
             this.reference = null; this.lastTrusted = null; this.lastId = null; this.lastResult = null; this.fastUntil = -1;
             this.target = null; this.raw = null; }
-        update(frame, mask = null, now = 0) {
+        update(frame, mask = null, now = 0, retune = false) {
             if (!Number.isFinite(now)) throw new Error("A finite observation time is required.");
             if (frame.epoch !== this.epoch || (this.lastTime !== null && now < this.lastTime)) this.reset();
-            if (frame.frameId !== undefined && frame.frameId === this.lastId && this.lastResult) return this.lastResult;
+            if (!retune && frame.frameId !== undefined && frame.frameId === this.lastId && this.lastResult) return this.lastResult;
             // Integrate the previous target up to this observation's arrival.
             // New targets then start from the current output, without a sample-rate step.
             this.advance(now);
@@ -229,15 +240,24 @@ var TheaterColor = (() => {
                 state = held <= cfg.closeupHold ? "holding background" : "fading to neutral";
                 this.pending = null;
             } else {
-                this.lastTrusted = now;
-                if (this.reference && distance(target, this.reference) > .10) {
-                    // Confirm the new scene itself, rather than requiring two histogram spikes.
-                    if (this.pending && distance(target, this.pending) < .08) { cut = true; this.pending = null; }
-                    else if (cfg.flashGuard) { this.pending = target; target = this.reference; state = "checking scene change"; }
-                    else cut = true;
-                } else this.pending = null;
-                if (state !== "checking scene change") this.reference = target.slice();
+                // A long close-up may have faded well away from the last trusted hue.
+                const baseline = this.pending ? this.pending.baseline :
+                    this.raw && !this.raw.linear ? this.state : this.reference;
+                if (!retune && baseline && distance(target, baseline) > .10) {
+                    // A similar pair confirms a cut. Three consecutive departures
+                    // also count, even when a new scene keeps changing.
+                    if (cfg.flashGuard && (!this.pending ||
+                        (this.pending.count < 2 && distance(target, this.pending.color) >= .08))) {
+                        this.pending = { color: target, baseline, count: this.pending ? this.pending.count + 1 : 1 };
+                        target = this.target || baseline;
+                        state = "checking scene change";
+                    } else cut = true;
+                }
+                if (state !== "checking scene change") {
+                    this.lastTrusted = now; this.reference = target.slice(); this.pending = null;
+                }
             }
+            if (retune) this.state = target.slice();
             if (cut) this.fastUntil = now + 3 * cfg.cutTime;
             this.target = target; this.raw = Object.assign({}, raw, { state, cut });
             return this.advance(now);

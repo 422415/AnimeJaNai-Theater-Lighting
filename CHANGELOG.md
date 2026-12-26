@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.1
+
+- Explain native CUDA lighting in Manager and the settings guides. Clarify the playback choices available on stock Windows 3.13.0.
+- Verify native color sampling and IS-Net masking with AnimeJaNai's upstream observer DLLs. The player supplies those components separately. Existing 0.2.0 installations also support the native sampler.
+
+## 0.2.0
+
+- Isolate controller and approval failures. Recheck pixel count and 16-bit support during playback. Report inactive streams separately from confirmed ones.
+- Wake supported Hyperk controllers with DDP. Set the temporary brightness multiplier only after live confirmation and preserve calibration control.
+- Keep paused colors during tuning. Time tests from each light’s first packet and return to the current video afterward.
+- Stabilize palette selection and near-black hue. Confirm a changing cut within three samples. Prevent single flashes from reviving a stale close-up color.
+- Restore sampling speed after overload, keep recoverable subscriptions and handle player closure during rate changes.
+- Update all Manager descriptions, settings guides, workbench timing and preview behavior. Keep existing settings keys, defaults and addon ID.
+- Target Windows 3.13.0 with separate CUDA analysis libraries. Stock DirectML can use whole-frame color.
+
 ## 0.1.8
 
 - First standalone public release for official AnimeJaNai 3.10.0.

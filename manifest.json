@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "org.animejanai.theater-lighting",
   "name": "AnimeJaNai Theater Lighting",
-  "version": "0.1.8",
+  "version": "0.2.1",
   "api": {
     "major": 1,
     "minMinor": 12
@@ -41,7 +41,7 @@
     "light1Address": {
       "type": "string",
       "label": "Light 1 address",
-      "description": "Enter hyperk1.local or this controller's IP address, then click Connect once to approve both light control and color streaming. Changing the address selects a different controller and requires Connect again. Leave empty and save to disable this light.",
+      "description": "Enter the first controller’s hostname or IP address, such as hyperk1.local. Click Connect to approve both control and streaming. Reconnect if its IP changes or you update the addon. Clear the field and save to disable this light.",
       "default": "",
       "maxLength": 253,
       "deviceEndpoints": [
@@ -61,7 +61,7 @@
     "light2Address": {
       "type": "string",
       "label": "Light 2 address",
-      "description": "Enter this controller's hostname, such as hyperk2.local, or its IP address, then click Connect once to approve both light control and color streaming. Changing the address selects a different controller and requires Connect again. Leave empty and save to disable this light.",
+      "description": "Enter the second controller’s hostname or IP address, such as hyperl2.local, then click Connect. Reconnect after an IP change or addon update. Use a different controller from Light 1, or leave this blank for one light.",
       "default": "",
       "maxLength": 253,
       "deviceEndpoints": [
@@ -81,14 +81,14 @@
     "sendToLights": {
       "type": "boolean",
       "label": "Send colors to the lights",
-      "description": "Off: calculate and preview colors without automatically contacting the lights. On: send colors to connected lights while following playback or running a test. Save settings to apply. This does not turn off video analysis; Stop sending also releases analysis.",
+      "description": "Turn on to send colors to approved controllers during playback and tests. Turn off for preview only. Analysis continues until you choose Stop sending and analysis. A manual firmware check can still contact the lights.",
       "default": false,
       "group": "Connection"
     },
     "brightness": {
       "type": "number",
       "label": "Playback brightness",
-      "description": "The everyday level for both lights: 0 = dark, 0.25 = 25% linear output, 1 = no overall reduction. Raising it makes all scenes brighter; scene brightness still follows the video. Light balance and firmware channel calibration still apply. The addon maintains the firmware's live brightness at full while streaming.",
+      "description": "Adjust both lights together. 0 turns the light output black, 0.25 delivers a quarter of the calculated linear output and 1 removes the overall reduction. Scene brightness, light balance and firmware calibration still apply.",
       "default": 0.25,
       "minimum": 0,
       "maximum": 1,
@@ -97,7 +97,7 @@
     "minimumLightLevel": {
       "type": "number",
       "label": "Dark-scene minimum",
-      "description": "Raise this to keep dark scenes lit; lower it for deeper blacks. 0 allows darkness; 0.02 sets a floor at 2% of Playback brightness before each light's balance. Dim scenes keep their hue; true black fades toward neutral. A high floor reduces the contrast between light and dark scenes.",
+      "description": "Raise this to keep dark scenes lit. A value of 0 allows darkness. At 0.02, black fades to a neutral 2% of Playback brightness before each light’s balance. High values reduce contrast between bright and dark scenes.",
       "default": 0,
       "minimum": 0,
       "maximum": 1,
@@ -109,13 +109,13 @@
       "default": 1,
       "minimum": 0,
       "maximum": 2,
-      "description": "0 removes color, 1 keeps the estimated scene hue and strength, and values above 1 make colors richer. Try 1.2-1.5 for more visible lighting hues. Lower values look more neutral. At the RGB output limit, stronger color may become darker. Neutral scenes remain neutral; this does not control firmware white-channel mixing.",
+      "description": "Set 0 for neutral light or 1 for the estimated scene color. Try 1.2 to 1.5 for richer hues. Strong colors can get darker at the RGB limit. Adjust white-channel mixing in the controller’s calibration page.",
       "group": "Brightness and color"
     },
     "gain1": {
       "type": "number",
       "label": "Light 1 brightness balance",
-      "description": "Use this once to match Light 1 to Light 2. 1 = no reduction, 0.5 = half its linear output, 0 = dark. Raising it makes only Light 1 brighter; lowering it makes only Light 1 dimmer. It scales playback, the dark-scene minimum and test colors. The starting value is 0.5; adjust it to suit your room.",
+      "description": "Adjust only Light 1 to match Light 2. A value of 0.5 halves the linear output. Use 1 for full balance or 0 for darkness. This affects playback, the minimum and test colors. Identical lights can start at 1 on both sides.",
       "default": 0.5,
       "minimum": 0,
       "maximum": 1,
@@ -124,7 +124,7 @@
     "gain2": {
       "type": "number",
       "label": "Light 2 brightness balance",
-      "description": "Use this once to match Light 2 to Light 1. 1 = no reduction, 0.5 = half its linear output, 0 = dark. Raising it makes only Light 2 brighter; lowering it makes only Light 2 dimmer. It scales playback, the dark-scene minimum and test colors. The starting value is 1.",
+      "description": "Adjust only Light 2 to match Light 1. Use 1 for full balance, 0.5 for half the linear output or 0 for darkness. This affects playback, the minimum and test colors.",
       "default": 1,
       "minimum": 0,
       "maximum": 1,
@@ -133,7 +133,7 @@
     "settling": {
       "type": "number",
       "label": "Normal transition smoothing (seconds)",
-      "description": "Controls ordinary color changes. Lower values follow faster but reveal more small fluctuations; higher values smooth changes but feel slower. Default 0.35. This is a time constant: a steady target is about 95% reached after 3 times this value, not after a fixed delay. Fades update about 30 times per second.",
+      "description": "Lower values follow ordinary changes faster and can reveal small fluctuations. Higher values soften motion but add lag. A steady change covers about 95% of its perceptual color distance in three times this setting. Measured brightness can move at a different rate.",
       "default": 0.35,
       "minimum": 0.05,
       "maximum": 3,
@@ -142,7 +142,7 @@
     "cutTime": {
       "type": "number",
       "label": "Scene-cut smoothing (seconds)",
-      "description": "Controls the faster fade after a large scene change is confirmed. Lower values make cuts more immediate; higher values soften them. Default 0.15. Like normal smoothing, about 95% of a steady change takes 3 times this value. The effective value cannot exceed Normal transition smoothing. Flash suppression can add one analysis sample before a cut is accepted.",
+      "description": "Lower values make confirmed cuts respond faster. Higher values soften abrupt changes. A cut covers about 95% of the perceptual color distance in three times this setting. The effective time is limited to Normal transition smoothing.",
       "default": 0.15,
       "minimum": 0.05,
       "maximum": 1,
@@ -152,13 +152,13 @@
       "type": "boolean",
       "label": "Suppress brief flashes",
       "default": true,
-      "description": "On: wait for a second similar analysis sample before accepting a large color change. This rejects isolated flashes but adds about one sample of delay (roughly 0.08 seconds at 12 samples/s). Off: accept the first large change, which follows cuts sooner but can make the lights flash. This is independent of RIFE.",
+      "description": "Turn on to ignore a single sudden flash. A similar second sample confirms a cut. A changing scene can take a third sample, adding up to two sample intervals. Turn off for immediate cuts if brief flashes are acceptable.",
       "group": "Transitions"
     },
     "colorSource": {
       "type": "choice",
       "label": "Where to take scene colors",
-      "description": "background: exclude characters using a GPU mask, so scenery and room lighting drive the lights. Requires NVIDIA, the TensorRT playback backend, matching runtime/builder components and the approved masking model. whole-frame: include the entire video, including characters, using supported frame sampling without character inference. Changing this restarts the video subscription.",
+      "description": "Choose background to exclude characters with the approved IS-Net model. Choose whole-frame to include them and skip masking. On Windows 3.13.0, the native CUDA lighting patch runs both modes without TensorRT on RTX 30 and newer GPUs. The older CUDA patch needs TensorRT and a GPU builder for masking. Stock 3.13.0 supports DirectML whole-frame. Changing this restarts sampling.",
       "choices": [
         "background",
         "whole-frame"
@@ -169,7 +169,7 @@
     "closeupHold": {
       "type": "number",
       "label": "Close-up color hold (seconds)",
-      "description": "When too little usable background remains, keep the last trusted background color for this long, then gradually fade toward neutral instead of taking character colors. Higher values hold the earlier mood longer; lower values neutralize sooner. 0 starts that fade immediately. Only affects background mode; it does not freeze playback or lock brightness.",
+      "description": "When background coverage falls too low, hold the last background hue and brightness for this many seconds, then fade toward neutral. Raise it to preserve the previous mood longer. Set 0 to start fading immediately. Applies only to background mode.",
       "default": 1.5,
       "minimum": 0,
       "maximum": 5,
@@ -181,7 +181,7 @@
       "default": 0.08,
       "minimum": 0.01,
       "maximum": 0.5,
-      "description": "The minimum visible background needed to trust a new color. 0.08 means 8% of the usable image. Raising this makes close-ups hold or neutralize more often, reducing character-color leaks. Lowering it follows smaller background patches but trusts less evidence. Only affects background mode.",
+      "description": "The usable background share needed for a new color. A value of 0.08 requires 8%. Increase it to exclude more character edges and hold more often. Decrease it to use smaller patches of background. Applies only to background mode.",
       "group": "Background detection"
     },
     "playerNumber": {
@@ -190,7 +190,7 @@
       "default": 1,
       "minimum": 1,
       "maximum": 4,
-      "description": "Choose the player's position in AJN's attached-player list, starting at 1. Leave at 1 when using one player. With multiple players, changing this selects that numbered entry when the subscription restarts. Use whole numbers; fractions are rounded.",
+      "description": "Select the player to follow by its position in the attached-player list. Use 1 for a single player. Changing this restarts observation for the chosen entry. Fractions round to the nearest whole number.",
       "group": "Advanced",
       "advanced": true
     },
@@ -200,14 +200,14 @@
       "default": 12,
       "minimum": 5,
       "maximum": 30,
-      "description": "Maximum new analyses per second. If mask processing falls behind, the addon reduces its live rate without changing this saved limit. Status reports both rates. Default 12; fractions are rounded. Light fades still update about 30 times/s. This does not change video FPS, RIFE or display refresh rate.",
+      "description": "Raise the sampling limit for faster detection at higher GPU cost. Lower it to reduce analysis work. Mask sampling slows down under load and gradually recovers when capacity returns. Status displays the requested and active limits. Video FPS, RIFE and refresh rate stay unchanged.",
       "group": "Advanced",
       "advanced": true
     },
     "response": {
       "type": "number",
       "label": "Shadow brightness response",
-      "description": "Leave at 1 for the normal scene-brightness relationship. Below 1 lifts darker scenes more than bright scenes; above 1 darkens them and increases contrast. Use Playback brightness for the overall level and Dark-scene minimum for black scenes. This changes brightness response, not transition speed.",
+      "description": "Use 1 for normal scene brightness. Below 1 lifts shadows and reduces contrast. Above 1 deepens shadows and increases contrast. For an overall level change, use Playback brightness. For black scenes, use Dark-scene minimum.",
       "default": 1,
       "minimum": 0.6,
       "maximum": 1.5,
@@ -217,7 +217,7 @@
     "gamma": {
       "type": "number",
       "label": "Firmware gamma matching",
-      "description": "Leave at 2.2 for the guided Hyperk calibration engine. With legacy firmware, match its analogGamma value. This encodes linear color for the controller. Raising it without changing the firmware makes mid-level output brighter; lowering it makes it darker and mismatches calibration. Use Playback brightness for normal adjustment.",
+      "description": "Use 2.2 for guided Hyperk calibration. With older firmware, match its analogGamma setting. Raising this value alone makes midtones brighter, and lowering it makes them darker. A mismatch changes the calibrated response.",
       "default": 2.2,
       "minimum": 1,
       "maximum": 3,
@@ -228,35 +228,35 @@
   "actions": {
     "follow": {
       "label": "Follow playback",
-      "description": "Resume scene analysis and automatic color tracking after Stop sending or a test. Physical output also requires Send colors to the lights to be enabled. Re-subscribes to the selected player, which also retries character-mask setup."
+      "description": "Resume analysis after Stop, retry an unavailable source or end a light test early. During a test, the current video color returns if available. Enable Send colors to the lights for physical output."
     },
     "stop": {
       "label": "Stop sending and analysis",
-      "description": "Stop color output, device checks and video analysis immediately. The lights return to their firmware standby behavior when streaming times out. Use Follow playback to resume; this does not change your saved brightness settings."
+      "description": "Stop analysis, color transmission and controller checks. The reviewed Hyperk firmware restores standby about 6.5 seconds after the last packet. Follow playback resumes tracking. Storage access lets the addon remember Stop after a restart."
     },
     "neutral": {
       "label": "Test neutral white for 5 seconds",
-      "description": "Send a full-white reference scaled by Playback brightness and each light's balance, then return to the prior playback mode. Useful for matching light levels; video scenes are usually dimmer. Requires Send colors to the lights."
+      "description": "Send neutral white to match light levels. Requires Send colors to the lights. Each light uses Playback brightness and its own balance for five seconds from its first color packet. The current scene then returns, or firmware standby follows if stopped."
     },
     "warm": {
       "label": "Test warm color for 5 seconds",
-      "description": "Send a fixed warm orange at your Playback brightness and per-light balance, then return to the prior playback mode. Use it to compare warm output between the lights. Requires Send colors to the lights."
+      "description": "Send warm orange to check warm tones. Requires Send colors to the lights. Each light uses Playback brightness and its own balance for five seconds from its first color packet. The current scene then returns, or firmware standby follows if stopped."
     },
     "cool": {
       "label": "Test cool color for 5 seconds",
-      "description": "Send a fixed cool blue at your Playback brightness and per-light balance, then return to the prior playback mode. Use it to compare cool output between the lights. Requires Send colors to the lights."
+      "description": "Send cool blue to check cool tones. Requires Send colors to the lights. Each light uses Playback brightness and its own balance for five seconds from its first color packet. The current scene then returns, or firmware standby follows if stopped."
     },
     "status": {
       "label": "Show color and light status",
-      "description": "Display the current color, usable background coverage, analysis readiness and connection status for each light. This reports the addon's calculation, not measured LED or wall brightness. It does not change output."
+      "description": "Show the estimated scene, analysis state, sample limits, last controller report and preview for each light. Streaming means the controller reported a live stream. A preview cannot measure actual wall brightness."
     },
     "inspect": {
       "label": "Check light firmware",
-      "description": "Read the connected controllers' firmware status and LED count. This sends a read-only request even if automatic light output is off; it does not power a light on or save its configuration. Keep the addon running, then use Show color and light status for the result."
+      "description": "Read each approved controller’s 16-bit support, pixel count and live status without powering it on. You can retry while stopped. Check Show color and light status for each result."
     },
     "destinations": {
       "label": "Show approved light connections",
-      "description": "List the HTTP control and UDP streaming destinations approved for this addon. Each light needs both, created together by its Connect button. This is a diagnostic view and does not contact the lights."
+      "description": "List the approved control and streaming destinations. If the address changed, click Connect again in settings and restart the addon. This action does not contact a controller."
     }
   }
 }

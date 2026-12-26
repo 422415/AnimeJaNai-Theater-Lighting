@@ -15,7 +15,8 @@
         ['minCoverage','Minimum background fraction',.01,.5,.01]
     ];
     let pipeline = new C.Pipeline(config), current='night', serial=0, output=null, imported=null;
-    let sequenceRunning=false, sequenceTime=0, lastTick=performance.now()/1000, lastHistory=0;
+    let sequenceRunning=false, sequenceTime=null, lastTick=performance.now()/1000;
+    let importId=0, maskId=0;
     const history=[], names={night:'Night sky',fire:'Firelight',day:'Daylight',closeup:'Close-up',black:'Black',flash:'Flash'};
     const sequence=[['night',3],['flash',1/12],['night',1.5],['closeup',6],['fire',3],['day',3],['black',3]];
     function error(message){$('error').textContent=message;}
@@ -39,7 +40,10 @@
     $('reset').addEventListener('click',()=>{Object.assign(config,C.defaults,{gain1:.5,gain2:1});pipeline=new C.Pipeline(config);applySettings();});
     for(const [key,label] of Object.entries(names)){
         const button=document.createElement('button');button.textContent=label;button.dataset.scene=key;
-        button.addEventListener('click',()=>{sequenceRunning=false;current=key;imported=null;$('mask-file').disabled=true;selectScene();error('');});
+        button.addEventListener('click',()=>{
+            importId++; sequenceTime=null; sequenceRunning=false;
+            current=key;imported=null;$('mask-file').disabled=true;selectScene();error('');
+        });
         $('presets').append(button);
     }
     function selectScene(){
@@ -48,11 +52,13 @@
         $('exclude').disabled=!!imported&&!imported.mask;
         $('overlay').disabled=!!imported&&!imported.mask;
         if(!imported)$('upload-note').textContent='Files stay in this browser. A mask is optional: white excludes foreground, black keeps background.';
-        $('sequence').textContent=sequenceRunning?'Pause sequence':'Play sequence';
+        $('sequence').textContent=sequenceRunning?'Pause sequence':sequenceTime===null?'Play sequence':'Resume sequence';
         for(const button of $('presets').children){button.classList.toggle('active',!imported&&button.dataset.scene===current);button.setAttribute('aria-pressed',String(!imported&&button.dataset.scene===current));}
     }
     $('sequence').addEventListener('click',()=>{
-        if(!sequenceRunning){sequenceTime=0;imported=null;current='night';$('mask-file').disabled=true;pipeline.reset();}
+        importId++;
+        if(sequenceTime===null){sequenceTime=0;imported=null;current='night';$('mask-file').disabled=true;pipeline.reset();}
+        lastTick=performance.now()/1000;
         sequenceRunning=!sequenceRunning;selectScene();
     });
     function observation(){
@@ -76,23 +82,32 @@
         $('state').textContent=({'following':'Following','checking scene change':'Checking cut','holding background':'Holding','fading to neutral':'Neutral fade'})[r.state]||r.state;
         $('palette').replaceChildren();
         for(const p of r.palette){const el=document.createElement('span');el.className='swatch';el.style.flex=String(p.share);el.style.background=C.hex(C.gamut(p.lab));el.title=Math.round(p.share*100)+'% of usable background';$('palette').append(el);}
-        $('palette-note').textContent=r.palette.length?'Color families weighted by screen area.':r.black?'Black scene: the lights fade to black.':'Too little background: holding, then neutral.';
+        const black=config.minimumLightLevel*config.brightness>0?'Black fades to the neutral minimum.':'Black fades to darkness.';
+        $('palette-note').textContent=r.palette.length?'Color families weighted by screen area.':r.black?black:'Holding the last background before fading to neutral.';
         for(const i of [1,2]){const hex=C.hex(r.linear,config['gain'+i]);$('hex'+i).textContent=hex.toUpperCase();$('chip'+i).style.background=hex;document.documentElement.style.setProperty('--lamp'+i,hex);}
-        if(now-lastHistory>=.08){history.push(C.hex(r.linear));if(history.length>240)history.shift();lastHistory=now;}
+        if(!history.length || now-history.at(-1).time>=.08) history.push({time:now,color:C.hex(r.linear)});
+        while(history.length>1 && history[1].time<=now-20)history.shift();
         const canvas=$('history'),ctx=canvas.getContext('2d');ctx.clearRect(0,0,canvas.width,canvas.height);
-        const width=canvas.width/240;history.forEach((color,i)=>{ctx.fillStyle=color;ctx.fillRect((240-history.length+i)*width,0,width+1,canvas.height);});
+        const x=t=>(1-(now-t)/20)*canvas.width;
+        history.forEach(({time,color},i)=>{
+            ctx.fillStyle=color;
+            ctx.fillRect(x(time),0,x(history[i+1]?.time??now)-x(time)+1,canvas.height);
+        });
     }
-    let lastAnalysis = -1;
+    let nextAnalysis = 0;
     function tick(){
         const now=performance.now()/1000,dt=Math.min(.25,now-lastTick);lastTick=now;
+        const previous=current;
         if(sequenceRunning){
             sequenceTime+=dt;const duration=sequence.reduce((a,s)=>a+s[1],0);sequenceTime%=duration;
             let t=sequenceTime;for(const [name,seconds] of sequence){if(t<seconds){current=name;break;}t-=seconds;}
             selectScene();
         }
-        if (now-lastAnalysis >= 1/12 || !pipeline.lastResult) {
+        if (now>=nextAnalysis || current!==previous || !pipeline.lastResult) {
             const s=observation();drawScene(s);
-            output=pipeline.update(s.frame,$('exclude').checked?s.mask:null,now);lastAnalysis=now;
+            output=pipeline.update(s.frame,$('exclude').checked?s.mask:null,now);
+            // One observation for the brief flash, even across a delayed tick.
+            nextAnalysis=(now-nextAnalysis>1/12 || current!==previous ? now : nextAnalysis)+1/12;
         } else output=pipeline.advance(now);
         drawResult(output,now);
     }
@@ -100,24 +115,29 @@
     function sampleBitmap(b,width,height){const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;const ctx=canvas.getContext('2d');ctx.drawImage(b,0,0,width,height);return ctx.getImageData(0,0,width,height).data;}
     $('image-file').addEventListener('change',async event=>{
         const file=event.target.files[0];if(!file)return;
+        const id=++importId;
+        maskId++;
+        event.target.value='';
         try{
             const b=await bitmap(file),scale=Math.min(96/b.width,54/b.height),width=Math.max(1,Math.round(b.width*scale)),height=Math.max(1,Math.round(b.height*scale));
+            if(id!==importId){b.close();return;}
             imported={name:file.name,aspect:b.width/b.height,frame:{width,height,stride:width*4,format:'rgba8',pixels:sampleBitmap(b,width,height),color:{range:'full',primaries:'bt.709',transfer:'srgb'}},mask:null};b.close();
-            sequenceRunning=false;pipeline.reset();$('mask-file').disabled=false;$('mask-file').value='';selectScene();error('');
+            sequenceTime=null;sequenceRunning=false;pipeline.reset();$('mask-file').disabled=false;$('mask-file').value='';selectScene();error('');
             $('upload-note').textContent='Image loaded. Add a grayscale foreground mask with the same crop and aspect ratio to exclude characters.';
-        }catch(e){error('Could not open image: '+e.message);}
-        event.target.value='';
+        }catch(e){if(id===importId)error('Could not open image. '+e.message);}
     });
     $('mask-file').addEventListener('change',async event=>{
         const file=event.target.files[0],target=imported;if(!file||!target)return;
+        const id=++maskId;
+        event.target.value='';
         try{
             const b=await bitmap(file);
+            if(id!==maskId||imported!==target){b.close();return;}
             if(Math.abs(b.width/b.height/target.aspect-1)>.01){b.close();throw new Error('Mask and image must use the same crop and aspect ratio.');}
             const {width,height}=target.frame,bytes=sampleBitmap(b,width,height);b.close();
             const values=new Float32Array(width*height);for(let i=0;i<values.length;i++)values[i]=bytes[i*4]/255;
             if(imported===target){target.mask={width,height,values};pipeline.reset();selectScene();error('');$('upload-note').textContent='Supplied mask loaded. White = character; black = background. Turn on Show mask to check alignment.';}
-        }catch(e){error('Could not open mask: '+e.message);}
-        event.target.value='';
+        }catch(e){if(id===maskId&&imported===target)error('Could not open mask. '+e.message);}
     });
     $('export').addEventListener('click',()=>{
         const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(config,null,2)+'\n'],{type:'application/json'}));

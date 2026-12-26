@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -9,13 +9,18 @@ if(!host||!compiler) throw new Error('Usage: node tools/build.mjs --host PATH/aj
 const manifest=JSON.parse(readFileSync(join(root,'manifest.json'),'utf8'));
 const output=resolve(option('--output')||join(root,'dist',`theater-lighting-${manifest.version}.ajnaddon`));
 if(existsSync(output)) throw new Error('Output already exists. Choose a new --output path.');
+const notices=readFileSync(join(root,'THIRD-PARTY-NOTICES.txt'));
+const companion=join(dirname(output),'THIRD-PARTY-NOTICES.txt');
+if(companion===output) throw new Error('Choose a package filename distinct from the notices file.');
+if(existsSync(companion) && !notices.equals(readFileSync(companion)))
+    throw new Error('This directory contains different third-party notices. Choose another output directory.');
 const stage=join(root,'.work','source');mkdirSync(stage,{recursive:true});mkdirSync(dirname(output),{recursive:true});
+if(!existsSync(companion)) writeFileSync(companion,notices,{flag:'wx'});
 writeFileSync(join(stage,'manifest.json'),JSON.stringify(manifest,null,2));
 writeFileSync(join(stage,'addon.js'),['core.js','analysis.js','addon.js'].map(p=>readFileSync(join(root,p),'utf8')).join('\n'));
 const result=spawnSync(resolve(host),['build',stage,resolve(compiler),output],{encoding:'utf8',windowsHide:true});
 if(result.error) throw result.error;
 if(result.status!==0) throw new Error(result.stderr+'\n'+result.stdout);
 const built=JSON.parse(result.stdout);
-copyFileSync(join(root,'THIRD-PARTY-NOTICES.txt'),join(dirname(output),'THIRD-PARTY-NOTICES.txt'));
 console.log(JSON.stringify({id:built.manifest.id,api:built.manifest.api,sha256:built.sha256},null,2));
 console.log('Package: '+output);
