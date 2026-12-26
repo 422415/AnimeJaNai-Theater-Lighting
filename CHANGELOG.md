@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.5-hyperk.1
+
+- Respect the playback brightness mode on Hyperk alpha2 and preserve live dimming and mute. Alpha1 keeps its startup mode. Older controllers receive at most one correction per confirmed stream.
+- Add optional standby signaling for compatible firmware. Disabling the addon stays silent, including during a light test.
+- Allow a brief zero LED count during a controller restart and show the brightness owner in light status.
+
 ## 0.2.4
 
 - Resume lighting automatically when the selected player restarts after three setup failures. Check for a replacement every two seconds without retrying the failed player. **Follow playback** still retries in the same player, and **Stop** prevents automatic recovery.

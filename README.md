@@ -1,8 +1,8 @@
 # AnimeJaNai Theater Lighting
 
-Theater Lighting 0.2.4 uses the playing video to drive one or two Hyperk controllers. Both follow the same scene color. Each has a separate brightness balance.
+Theater Lighting 0.2.5-hyperk.1 is an opt-in companion to [Hyperk alpha2](https://github.com/422415/Hyperk/releases/tag/0.0.5-quinled.4-alpha2). It uses the playing video to drive one or two Hyperk controllers. Both follow the same scene color. Each has a separate brightness balance.
 
-[Download the 0.2.4 addon](https://github.com/422415/AnimeJaNai-Theater-Lighting/releases/download/v0.2.4/theater-lighting-0.2.4.ajnaddon) or [view release notes and checksums](https://github.com/422415/AnimeJaNai-Theater-Lighting/releases/tag/v0.2.4).
+[Download the 0.2.5-hyperk.1 addon](https://github.com/422415/AnimeJaNai-Theater-Lighting/releases/download/v0.2.5-hyperk.1/theater-lighting-0.2.5-hyperk.1.ajnaddon) or [view release notes and checksums](https://github.com/422415/AnimeJaNai-Theater-Lighting/releases/tag/v0.2.5-hyperk.1).
 
 ## Choose a playback mode
 
@@ -24,12 +24,12 @@ Use progressive, mono SDR video with GPU decoding. HDR, interlaced, stereo and s
 ## Install and connect
 
 1. Start with one or two Hyperk controllers using HTTP port 80 and 16-bit RGB DDP on UDP port 4048. The firmware must report `info.h16 = true` and an integer `info.leds.count` from 1 to 480. The intended hardware is QuinLED An-Penta-Plus with analog RGB+CCT lighting and custom Hyperk firmware.
-2. In Manager, open **Addons → Install addon** and select `theater-lighting-0.2.4.ajnaddon`. Keep saved data on upgrade. Grant observation, frame reading, character analysis, network and storage permissions. Storage lets the addon remember Stop across restarts.
+2. In Manager, open **Addons → Install addon** and select `theater-lighting-0.2.5-hyperk.1.ajnaddon`. Keep saved data on upgrade. Grant observation, frame reading, character analysis, network and storage permissions. Storage lets the addon remember Stop across restarts.
 3. Under **Connection**, enter one hostname or IP address per light without a protocol or port. Click **Connect** once for each light to approve both services. Leave unused addresses empty. AJN pins approved IPs, so reconnect after an IP change or addon update. Choose **Start** after Connect to resume immediately. An active addon interrupted by an approval change can also resume when the next player opens.
 4. Select the source from the table. Save settings and play supported video. **Show color and light status** should show a frame ID and a changing preview. **Send colors to the lights** starts off on new installs.
 5. Check firmware, enable **Send colors to the lights**, save and choose **Follow playback**. Use the neutral test to compare both sides. Each test lasts five seconds from the first packet for that light. The addon continues following the video while testing and returns to the current scene afterward.
 
-**Stop sending and analysis** releases the player and stops sending. The reviewed firmware restores standby around 6.5 seconds after the last packet. An explicit Stop survives a connection change. Choose **Follow playback** or **Start** to resume. Follow also ends a test early.
+**Stop sending and analysis** releases the player and stops sending. By default the firmware restores standby around 6.5 seconds after the last packet. With standby signaling enabled, compatible lamps can start returning to standby immediately. An explicit Stop survives a connection change. Choose **Follow playback** or **Start** to resume. Follow also ends a test early.
 
 **Hold paused color (seconds)** defaults to 60 on new installs. This is the time without a new picture before the addon stops sending. The firmware then takes about 6.5 seconds to return to standby. Set 0 for an unlimited pause. A saved 0 from 0.2.2 still applies after an upgrade. Positive values under 2 seconds use 2 seconds. During a pause, changing the sample rate preserves the current color. A new frame resumes lighting automatically.
 
@@ -41,11 +41,11 @@ Start with **Playback brightness** at 0.25, **Dark-scene minimum** at 0.02, **Co
 
 The minimum is a fraction of Playback brightness. A level of 1 leaves the scene estimate at full scale. The stored defaults for Light 1 and Light 2 are 0.5 and 1. For identical lamps, compare both at 1 and reduce the brighter side. Saving an output adjustment preserves a paused frame.
 
-The first DDP push starts the Hyperk standby timer. When the controller reports a live stream, the addon restores its temporary brightness multiplier to 255 if needed. Firmware retains white mixing, channel calibration, dithering and standby. Calibration previews can suppress incoming packets. Older firmware can briefly display standby when brightness changes. The addon resends the current color during the brightness request and for half a second afterward.
+The first DDP push starts the Hyperk standby timer. Updated firmware reports which device controls the playback multiplier. The addon respects that setting and live brightness adjustments. The published quinled.4-alpha1 keeps its startup setting even though it cannot report it. Earlier firmware gets at most one brightness correction per confirmed stream, and zero stays muted. **Signal standby when playback ends** optionally asks compatible lamps to return to standby immediately on Stop. It is off by default.
 
 After a successful check, one or two failed background HTTP requests show an unconfirmed status while UDP continues. The addon rechecks after one second. Three consecutive failures pause that light until firmware is confirmed again. Wrong firmware, lost approval or a UDP error stops the affected output immediately. A successful local UDP send alone cannot verify delivery. Use **Check light firmware** to retry while stopped.
 
-[All 19 settings and eight actions](SETTINGS.md) are also explained in Manager. The [offline guide](SETTINGS.html) opens in a browser. Saved tuning is retained when updating with saved data kept.
+[All 20 settings and eight actions](SETTINGS.md) are also explained in Manager. The [offline guide](SETTINGS.html) opens in a browser. Saved tuning is retained when updating with saved data kept.
 
 ## How it works
 
@@ -67,14 +67,14 @@ node tools/build.mjs --host 'PATH/ajn-addon.exe' --compiler 'PATH/javy.exe'
 node tests/wasm.mjs --host 'PATH/ajn-addon.exe' --compiler 'PATH/javy.exe' --runtime 'PATH/wasmtime.exe'
 ```
 
-The build uses AJN's embedded SDK and writes `dist/theater-lighting-0.2.4.ajnaddon`. It refuses to overwrite a package or unrelated notices. If `dist` contains an earlier release, use `--output dist/0.2.4/theater-lighting-0.2.4.ajnaddon` and give the host probe the same path. Temporary files stay under `.work/`.
+The build uses AJN's embedded SDK and writes `dist/theater-lighting-0.2.5-hyperk.1.ajnaddon`. It refuses to overwrite a package or unrelated notices. If `dist` contains an earlier release, use `--output dist/0.2.5-hyperk.1/theater-lighting-0.2.5-hyperk.1.ajnaddon` and give the host probe the same path. Temporary files stay under `.work/`.
 
 Rebuild checksums can differ. Published checksums identify the tested release files. The builder also copies the runtime notices alongside the package.
 
 With .NET 10, test the compiled addon through the real host and a deterministic frame producer:
 
 ```powershell
-dotnet run --project tests/host-probe -c Release '-p:AjnHostAssembly=ABSOLUTE/PATH/ajn-addon.dll' -- 'dist/theater-lighting-0.2.4.ajnaddon' 'PATH/wasmtime.exe' '.work/host-probe-data' 'PATH/ajn-addon.exe'
+dotnet run --project tests/host-probe -c Release '-p:AjnHostAssembly=ABSOLUTE/PATH/ajn-addon.dll' -- 'dist/theater-lighting-0.2.5-hyperk.1.ajnaddon' 'PATH/wasmtime.exe' '.work/host-probe-data' 'PATH/ajn-addon.exe'
 ```
 
 This test contacts no lights and does not exercise GPU inference. See [VALIDATION.md](VALIDATION.md) for native playback results and remaining physical testing limits.

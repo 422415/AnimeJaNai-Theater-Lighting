@@ -7,6 +7,9 @@ const args=process.argv.slice(2), option=name=>{const i=args.indexOf(name);retur
 const host=option('--host'),compiler=option('--compiler');
 if(!host||!compiler) throw new Error('Usage: node tools/build.mjs --host PATH/ajn-addon.exe --compiler PATH/javy.exe [--output package.ajnaddon]');
 const manifest=JSON.parse(readFileSync(join(root,'manifest.json'),'utf8'));
+const tests=spawnSync(process.execPath,['tests/run.cjs'],{cwd:root,stdio:'inherit',windowsHide:true});
+if(tests.error) throw tests.error;
+if(tests.status!==0) process.exit(tests.status||1);
 const output=resolve(option('--output')||join(root,'dist',`theater-lighting-${manifest.version}.ajnaddon`));
 if(existsSync(output)) throw new Error('Output already exists. Choose a new --output path.');
 const notices=readFileSync(join(root,'THIRD-PARTY-NOTICES.txt'));

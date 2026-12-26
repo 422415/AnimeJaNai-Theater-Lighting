@@ -129,7 +129,10 @@ class TheaterAddon {
                 previous.gain = gain;
                 return previous;
             }
-            if (previous) this.cancelRequests(previous);
+            if (previous) {
+                if (old.sendToLights && s.sendToLights) this.finishStream(previous);
+                this.cancelRequests(previous);
+            }
             return { number: i, name, gain, sequence: 0, state: name ? "not connected" : "unused",
                 ready: false, retryAt: 0, pending: false, nextCheck: 0, live: null };
         });
@@ -154,6 +157,7 @@ class TheaterAddon {
                 const stale = l.state === "streaming" && this.now - l.checkedAt > 5;
                 return { name: l.name, state: stale ? "sending, confirmation overdue" : l.state,
                     gain: l.gain, leds: l.leds, live: stale ? null : l.live, firmwareBrightness: l.brightness,
+                    brightnessOwner: l.owner,
                     checkedSecondsAgo: l.checkedAt == null || !this.timerRunning ? null : Math.round(this.now - l.checkedAt),
                     preview: output ? TheaterColor.hex(output, l.gain) : "#000000" };
             }) };
@@ -269,6 +273,10 @@ class TheaterAddon {
                 if (!(error instanceof SyntaxError)) throw error;
             }
             const info = data && data.info, count = info && info.leds && info.leds.count;
+            if (info && info.h16 === true && count === 0) {
+                this.networkFailure(l, {message:"Controller is restarting its LED driver"}, r.phase, 1);
+                continue;
+            }
             if (!info || info.h16 !== true || !Number.isInteger(count) || count < 1 || count > 480) {
                 this.invalidate(l, info ? "Requires Hyperk 16-bit support and 1–480 logical pixels" : "Invalid Hyperk response");
                 continue;
@@ -279,10 +287,18 @@ class TheaterAddon {
             l.live = typeof info.live === "boolean" ? info.live : null;
             const bri = data.state && data.state.bri;
             l.brightness = Number.isInteger(bri) ? bri : null;
-            // The first DDP push wakes the relay and starts the firmware timeout.
-            // Only claim the brightness multiplier after this stream is live.
+            // Alpha1 implements the same startup setting without reporting it.
+            // Leave its choice alone even if the first poll sees a dimmed lamp.
+            l.owner = typeof info.addonBrightness === "boolean" ?
+                (info.addonBrightness ? "addon" : "controller") :
+                info.cn === "Hyperk_0.0.5-quinled.4-alpha1" ? "firmware" : "legacy";
+            l.streamStop = info.streamStop === true;
             const started = l.lastSend != null && this.now - l.lastSend < 6 && l.lastValues;
-            l.needsBrightness = !!started && l.live === true && Number.isInteger(bri) && bri !== 255;
+            if (l.live === false) l.claimed = false;
+            if (started && l.live === true && !l.claimed && Number.isInteger(bri)) {
+                l.claimed = true;
+                l.needsBrightness = l.owner === "legacy" && bri > 0 && bri < 255;
+            }
             if (!started) {
                 l.state = "firmware checked";
                 l.nextCheck = this.now + .25;
@@ -470,6 +486,15 @@ class TheaterAddon {
             if (output) this.setOutput(output);
         }
     }
+    finishStream(l, signal = true) {
+        if (signal && this.settings.signalStandby && this.settings.sendToLights && l.streamStop && l.udp &&
+            l.lastSend != null && this.now - l.lastSend < 6.5 && this.allowed("network.connect")) {
+            try { this.ajn.network.sendDatagram(l.udp.id, new TextEncoder().encode("HK-STOP-v1")); }
+            catch (error) { l.state = "Stop signal failed, waiting for firmware timeout"; }
+        }
+        l.lastSend = null;
+        l.claimed = l.needsBrightness = false;
+    }
     send(force = false) {
         if (!this.settings.sendToLights || (!this.color && !this.test) || this.now < this.networkRetry) return;
         for (const l of this.destinations()) {
@@ -500,6 +525,7 @@ class TheaterAddon {
                 l.live = null;
                 l.nextCheck = this.now + .25;
             }
+            if (l.lastSend == null || this.now - l.lastSend >= 6.5) l.claimed = false;
             l.lastValues = values; l.lastSend = this.now;
         }
     }
@@ -510,6 +536,7 @@ class TheaterAddon {
             l.testing = false;
             l.lastValues = null;
             if (!this.following || !this.color) {
+                this.finishStream(l);
                 this.cancelRequests(l);
                 this.invalidate(l, l.until ? "test ended, waiting for firmware standby" : l.state, 0);
             }
@@ -526,6 +553,7 @@ class TheaterAddon {
         this.send();
         if (!this.test && !this.color) {
             for (const l of this.lights) if (l.lastValues) {
+                this.finishStream(l);
                 this.cancelRequests(l);
                 this.invalidate(l, "waiting for video", 0);
             }
@@ -537,12 +565,16 @@ class TheaterAddon {
         // Manager also reports "disabled" when replacing device approvals.
         const approvals = disabled && this.following && this.persist ? this.approvals() : null;
         this.following = this.checking = false;
-        this.endTest();
+        this.test = null;
         this.stopTimer();
         this.release();
         this.cancelRequests();
         this.networkRetry = 0;
-        for (const l of this.lights) this.invalidate(l, "stopped", 0);
+        for (const l of this.lights) {
+            l.testing = false;
+            this.finishStream(l, !disabled);
+            this.invalidate(l, "stopped", 0);
+        }
         this.message = "Sending stopped. The lights return to firmware standby after the stream times out.";
         if (this.persist) this.ajn.storage.set("following", approvals === null ? false : { disabledWith: approvals });
     }
@@ -595,7 +627,10 @@ class TheaterAddon {
         if (event.name === "settings.changed") { this.configure(); return this.status(); }
         if (event.name === "stop") {
             if (event.data && event.data.reason === "disabled") this.stop(true);
-            else { this.release(); this.cancelRequests(); this.stopTimer(); }
+            else {
+                for (const l of this.lights) this.finishStream(l);
+                this.release(); this.cancelRequests(); this.stopTimer();
+            }
             return;
         }
         if (event.name === "timer" && event.data.timerId === "lighting") {

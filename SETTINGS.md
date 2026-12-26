@@ -1,4 +1,4 @@
-# Theater Lighting 0.2.4 settings
+# Theater Lighting 0.2.5-hyperk.1 settings
 
 Changes take effect after Save settings. Connect approves one light at a time. Keep saved data when updating and reconnect both controllers. Start the addon after Connect to resume immediately. If it was following before the connection changed, it can also resume when the next player opens. An explicit Stop stays in effect until you choose Follow playback or Start.
 
@@ -6,7 +6,7 @@ On Windows 3.13.0 with the native CUDA lighting patch, RTX 30 and newer GPUs can
 
 Start with Playback brightness 0.25, Dark-scene minimum 0.02 and Color strength 1.2. For identical lights, compare both balances at 1 using the neutral test. Reduce the brighter side first.
 
-Use the controller for channel calibration, white mixing and standby. During a confirmed live stream, the addon restores the temporary brightness multiplier to 255. It leaves saved firmware settings alone.
+Use the controller for channel calibration, white mixing and standby. New Hyperk firmware owns startup brightness and preserves live adjustments. The addon leaves the existing quinled.4-alpha1 startup setting alone too. Earlier versions receive at most one correction per confirmed stream. A zero multiplier stays muted. Signal standby when playback ends is optional and requires compatible firmware. It leaves saved firmware settings alone.
 
 A five-second test starts separately on each light when the first color is sent. Follow playback ends a test early. A stopped light can keep its last test color for up to 6.5 more seconds until the firmware returns to standby.
 
@@ -27,6 +27,12 @@ Default blank
 ### Send colors to the lights
 
 Turn on to send colors to approved controllers during playback and tests. Turn off for preview only. Analysis continues until you choose Stop sending and analysis. A manual firmware check can still contact the lights.
+
+Default off
+
+### Signal standby when playback ends
+
+Ask compatible Hyperk controllers to return to standby when playback ends or you choose Stop. Disabling the addon sends nothing. Leave this off if another player shares the computer.
 
 Default off
 

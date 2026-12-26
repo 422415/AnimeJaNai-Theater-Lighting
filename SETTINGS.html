@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Theater Lighting 0.2.4 settings</title>
+<title>Theater Lighting 0.2.5-hyperk.1 settings</title>
 <style>
 :root{color-scheme:dark}
 body{margin:0;background:#12171e;color:#e2e8ef;font:16px/1.6 system-ui,sans-serif}
@@ -15,12 +15,12 @@ small{font-size:.89rem;color:#9db4cb}
 header{padding:4px 20px;background:#1b2530;border-radius:12px}
 </style>
 <main id="top">
-<small>AnimeJaNai addon · Version 0.2.4</small>
+<small>AnimeJaNai addon · Version 0.2.5-hyperk.1</small>
 <h1>Theater Lighting settings</h1>
 <header><p>Changes take effect after Save settings. Connect approves one light at a time. Keep saved data when updating and reconnect both controllers. Start the addon after Connect to resume immediately. If it was following before the connection changed, it can also resume when the next player opens. An explicit Stop stays in effect until you choose Follow playback or Start.</p>
 <p>On Windows 3.13.0 with the native CUDA lighting patch, RTX 30 and newer GPUs can use either mode without TensorRT. Background needs the approved ONNX model. Whole-frame needs no model. Stock 3.13.0 supports DirectML whole-frame.</p>
 <p>Start with Playback brightness 0.25, Dark-scene minimum 0.02 and Color strength 1.2. For identical lights, compare both balances at 1 using the neutral test. Reduce the brighter side first.</p>
-<p>Use the controller for channel calibration, white mixing and standby. During a confirmed live stream, the addon restores the temporary brightness multiplier to 255. It leaves saved firmware settings alone.</p>
+<p>Use the controller for channel calibration, white mixing and standby. New Hyperk firmware owns startup brightness and preserves live adjustments. The addon leaves the existing quinled.4-alpha1 startup setting alone too. Earlier versions receive at most one correction per confirmed stream. A zero multiplier stays muted. Signal standby when playback ends is optional and requires compatible firmware. It leaves saved firmware settings alone.</p>
 <p>A five-second test starts separately on each light when the first color is sent. Follow playback ends a test early. A stopped light can keep its last test color for up to 6.5 more seconds until the firmware returns to standby.</p></header>
 <nav><a href="#connection">Connection</a>
 <a href="#brightness-and-color">Brightness and color</a>
@@ -35,6 +35,8 @@ header{padding:4px 20px;background:#1b2530;border-radius:12px}
 <p>Enter the second controller’s hostname or IP address, such as hyperl2.local, then click Connect. Reconnect after an IP change or addon update. Use a different controller from Light 1, or leave this blank for one light.</p></article>
 <article><h3>Send colors to the lights</h3><small>Default off</small>
 <p>Turn on to send colors to approved controllers during playback and tests. Turn off for preview only. Analysis continues until you choose Stop sending and analysis. A manual firmware check can still contact the lights.</p></article>
+<article><h3>Signal standby when playback ends</h3><small>Default off</small>
+<p>Ask compatible Hyperk controllers to return to standby when playback ends or you choose Stop. Disabling the addon sends nothing. Leave this off if another player shares the computer.</p></article>
 <a href="#top">Back to top</a></section>
 <section id="brightness-and-color"><h2>Brightness and color</h2>
 <article><h3>Playback brightness</h3><small>Default 0.25 · Range 0 to 1</small>

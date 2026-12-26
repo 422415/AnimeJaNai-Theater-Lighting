@@ -1,3 +1,11 @@
+# Theater Lighting 0.2.5-hyperk.1 prerelease
+
+Tested `theater-lighting-0.2.5-hyperk.1.ajnaddon` with SHA-256 `8b8d0e4ddcad9961d07003761506a0fc7ea312adf61a0dece0f416418fec740f` using the AnimeJaNai 3.13.0 Windows add-on host.
+
+- All 67 JavaScript tests passed, including the Hyperk brightness and standby checks.
+- After three simulated read failures, the host received a masked sample 1.336 seconds after the replacement player registered. Stop survived a Wasm restart and Follow resumed output. Zero brightness, black floor and fade checks passed.
+- Physical output was disabled. This run used simulated sources and did not measure either lamp.
+
 # Theater Lighting 0.2.4 release
 
 Tested `theater-lighting-0.2.4.ajnaddon` with SHA-256 `4b7a78b9a600dc97820629d2743c858bd7bdd667565c9de669bf97da396831ab` using the AnimeJaNai 3.13.0 Windows addon host.

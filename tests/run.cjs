@@ -197,10 +197,23 @@ test('DDP encoding preserves per-light linear gain and packet boundaries', () =>
     assert.equal(packets[0][0],0x40);assert.equal(packets[1][0],0x41);
     assert.equal(new DataView(packets[1].buffer).getUint32(4),1440);
 });
-function host(changes={}) {
+function host(changes={}, legacy=false) {
     const values=Object.fromEntries(Object.entries(manifest.settings).map(([k,v])=>[k,v.default]));Object.assign(values,{light1Address:'hyperk1.local',light2Address:'hyperl2.local'},changes);
     const calls=[], replies={}, active=new Map(), storage=new Map();let serial=0;
-    const firmware=Object.fromEntries([1,2].map(i=>['http'+i,{state:{bri:90},info:{h16:true,live:false,leds:{count:64}}}]));
+    const firmware=Object.fromEntries([1,2].map(i=>['http'+i,{state:{bri:90},info:{h16:true,live:false,leds:{count:64},...legacy?{}:{addonBrightness:true,streamStop:true}}}]));
+    let clock = 0;
+    function standby(lamp) {
+        lamp.info.live=false;
+        lamp.state.bri=90;
+    }
+    function advance(now) {
+        clock=now;
+        for(const lamp of Object.values(firmware)) if(lamp?.info.live && clock-lamp.lastPacket>=6500) standby(lamp);
+    }
+    function stateCommand(lamp, command) {
+        Object.assign(lamp.state,command);
+        if(command.on===false || command.seg?.[0]?.col || (legacy && command.on===true)) lamp.info.live=false;
+    }
     const destinations=[1,2].flatMap(i=>[{id:'udp'+i,name:`hyperk${i}-ddp`,protocol:'udp',addresses:['192.0.2.'+i],origin:`udp://${values['light'+i+'Address']}:4048`}, {id:'http'+i,name:`hyperk${i}-http`,protocol:'http',origin:`http://${values['light'+i+'Address']}:80`}]);
     const ajn={ settings:{get:()=>values},storage:{get:key=>storage.get(key)??null,set:(key,value)=>storage.set(key,value)},info:()=>({permissions:manifest.permissions,capabilities:{playerFrames:{major:1,minor:0}}}),
         timers:{set(){},clear(){}},playerFrames:{list:()=>[{playerId:'player'}],subscribe:()=>({subscriptionId:'sub'}),unsubscribe:()=>calls.push('unsubscribe'),read:()=>null},
@@ -209,16 +222,24 @@ function host(changes={}) {
             cancel:id=>{replies[id]={state:'failed',error:{message:'cancelled'}};},
             sendDatagram:(id,bytes)=>{
                 const controller=firmware[id.replace('udp','http')];
-                if(controller && !controller.calibrating && (bytes[0]&1))controller.info.live=true;
+                if(controller && !controller.calibrating) {
+                    if(bytes.length===10 && Buffer.from(bytes).toString()==='HK-STOP-v1') standby(controller);
+                    else if(bytes[0]&1) {
+                        if (!controller.info.live && bytes[2]===12 && controller.info.addonBrightness && controller.state.bri)
+                            controller.state.bri=255;
+                        controller.info.live=true;
+                        controller.lastPacket=clock;
+                    }
+                }
                 calls.push({udp:id,bytes});return {bytesSent:bytes.length};
             }}};
     function complete(status=200, destination=null) { for(const [request,{id,options}] of active) {
         if(destination && id!==destination) continue;
         if(status===0) {replies[request]={state:'failed',error:{message:'Controller unreachable'}};continue;}
-        if(status===200 && options.method==='POST') Object.assign(firmware[id].state,JSON.parse(options.body));
+        if(status===200 && options.method==='POST') stateCommand(firmware[id],JSON.parse(options.body));
         replies[request]={state:'completed',status,body:new TextEncoder().encode(JSON.stringify(options.path==='/json'?firmware[id]:{success:true}))};
     } }
-    return {ajn,calls,values,complete,destinations,firmware};
+    return {ajn,calls,values,complete,destinations,firmware,advance,stateCommand};
 }
 
 test('nearly tied background families blend without a winner-flip jump',()=>{
@@ -269,7 +290,7 @@ test('default startup and firmware status action never power lights on',()=>{
     assert(!h.calls.some(c=>c.udp));
 });
 test('armed output starts the DDP timeout before raising the confirmed live brightness',()=>{
-    const h=host({sendToLights:true,colorSource:'whole-frame'}),addon=new TheaterAddon(h.ajn);
+    const h=host({sendToLights:true,colorSource:'whole-frame'},true),addon=new TheaterAddon(h.ajn);
     addon.acceptObservation(sample('night'));addon.send(true);h.complete();addon.tick(50);
     assert.equal(h.calls.filter(x=>x.udp).length,2);
     assert(!h.calls.some(x=>x.options?.method==='POST'));
@@ -295,27 +316,71 @@ test('neutral test uses playback brightness and light balance without a hidden e
     assert.deepEqual(addon.outputFor(addon.lights[0]),[.25,.25,.25]);
     addon.lights.forEach(l=>assert.deepEqual(l.lastValues,C.encode(addon.outputFor(l),l.gain,addon.settings.gamma)));
 });
-test('calibration brightness reset recovers independently without restarting or changing saved calibration',()=>{
-    const {h,addon}=streamingHost(),initial=C.encode(addon.color,addon.lights[0].gain,addon.settings.gamma);
-    h.firmware.http1.state.bri=32;
-    addon.tick(2600);h.complete();addon.tick(2633);
-    const posts=h.calls.filter(x=>x.options&&x.options.method==='POST');
-    assert.equal(posts.length,3);assert.equal(posts[2].id,'http1');
-    assert.deepEqual(JSON.parse(posts[2].options.body),{bri:255});
-    const sends=h.calls.filter(x=>x.udp).length;
-    h.complete();addon.tick(2666);
-    assert.equal(h.firmware.http1.state.bri,255);
-    assert.equal(h.calls.filter(x=>x.udp).length,sends+1);
-    assert.deepEqual(addon.lights[0].lastValues,initial);
-    addon.tick(4700);h.complete();addon.tick(4733);
-    assert.equal(h.calls.filter(x=>x.options&&x.options.method==='POST').length,3);
+test('live overrides stay put for both brightness owners and zero is never raised',()=>{
+    for(const owner of [true,false]){
+        const h=host({sendToLights:true,colorSource:'whole-frame'}),addon=new TheaterAddon(h.ajn);
+        const lamp=h.firmware.http1;
+        lamp.info.addonBrightness=owner;
+        h.firmware.http2.state.bri=0;
+        addon.acceptObservation(sample('night'));addon.send();h.complete();addon.tick(50);
+        assert.equal(lamp.state.bri,owner?255:90);
+        h.stateCommand(lamp,{on:true,bri:32});assert(lamp.info.live);
+        for(const t of [350,2500,4700,6800]){h.advance(t);addon.tick(t);h.complete();addon.tick(t+35);}
+        assert.equal(lamp.state.bri,32);assert.equal(h.firmware.http2.state.bri,0);
+        assert(!h.calls.some(c=>c.options?.method==='POST'));
+        h.stateCommand(lamp,{on:false});assert(!lamp.info.live);
+        addon.send(true);assert.equal(lamp.state.bri,owner?255:32);
+        h.stateCommand(lamp,{seg:[{col:[[1,0,0]]}]});assert(!lamp.info.live);
+        addon.send(true);h.advance(13300);assert(!lamp.info.live);assert.equal(lamp.state.bri,90);
+    }
+});
+test('published alpha1 keeps its unreported controller choice on the first poll',()=>{
+    const h=host({sendToLights:true,colorSource:'whole-frame'},true),addon=new TheaterAddon(h.ajn);
+    for(const lamp of Object.values(h.firmware)) lamp.info.cn="Hyperk_0.0.5-quinled.4-alpha1";
+    addon.acceptObservation(sample('night'));addon.send();h.complete();addon.tick(50);
+    h.firmware.http2.state.bri=32;
+    for(const t of [400,2600,4800]){h.advance(t);addon.tick(t);h.complete();addon.tick(t+35);}
+    assert.equal(h.firmware.http1.state.bri,90);
+    assert.equal(h.firmware.http2.state.bri,32);
+    assert(!h.calls.some(c=>c.options?.method==="POST"));
+});
+test('legacy startup claims only once, leaves zero alone and re-arms after confirmed inactive',()=>{
+    const h=host({sendToLights:true,colorSource:'whole-frame'},true),addon=new TheaterAddon(h.ajn);
+    h.firmware.http2.state.bri=0;
+    addon.acceptObservation(sample('night'));addon.send();h.complete();addon.tick(50);
+    const check=t=>{addon.tick(t);h.complete();addon.tick(t+30);h.complete();addon.tick(t+60);};
+    check(400);h.firmware.http1.state.bri=32;check(2600);check(4800);
+    assert.equal(h.firmware.http1.state.bri,32);
+    h.firmware.http1.calibrating=true;h.firmware.http1.info.live=false;check(7000);
+    h.firmware.http1.calibrating=false;check(9200);
+    assert.equal(h.firmware.http1.state.bri,255);assert.equal(h.firmware.http2.state.bri,0);
+    assert.equal(h.calls.filter(c=>c.options?.method==='POST').length,2);
+});
+test('standby signal requires opt-in and capability, zero count is transient',()=>{
+    const {h,addon}=streamingHost({signalStandby:true});
+    h.firmware.http1.info.leds.count=0;h.firmware.http2.info.streamStop=false;
+    addon.tick(2600);h.complete();addon.tick(2640);assert(addon.lights[0].ready);
+    addon.action('stop');
+    assert.equal(h.firmware.http1.info.live,false);assert(h.firmware.http2.info.live);
+    assert.equal(h.calls.filter(c=>c.udp && c.bytes.length===10).length,1);
+    const other=streamingHost();other.addon.action('stop');assert(other.h.firmware.http1.info.live);
+});
+test('disabling during a light test clears both streams without sending a standby packet',()=>{
+    const {h,addon}=streamingHost({signalStandby:true});
+    addon.action('neutral');
+    assert(addon.lights.every(l=>l.testing && l.streamStop && l.lastSend!=null));
+    const count=h.calls.filter(c=>c.udp).length;
+    addon.event({name:'stop',data:{reason:'disabled'}});
+    assert.equal(h.calls.filter(c=>c.udp).length,count);
+    assert.equal(addon.test,null);
+    assert(addon.lights.every(l=>!l.testing && l.lastSend==null));
 });
 test('firmware calibration preview retains control until the live stream resumes',()=>{
     const {h,addon}=streamingHost();
     h.firmware.http1.calibrating=true;
     h.firmware.http1.state.bri=20;h.firmware.http1.info.live=false;
     addon.tick(2600);h.complete();addon.tick(2633);
-    assert.equal(h.calls.filter(x=>x.options&&x.options.method==='POST').length,2);
+    assert.equal(h.calls.filter(x=>x.options&&x.options.method==='POST').length,0);
     assert.match(addon.lights[0].state,/inactive/);
     h.firmware.http1.calibrating=false;
     addon.tick(4700);h.complete();addon.tick(4733);h.complete();addon.tick(4766);

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "org.animejanai.theater-lighting",
   "name": "AnimeJaNai Theater Lighting",
-  "version": "0.2.4",
+  "version": "0.2.5-hyperk.1",
   "api": {
     "major": 1,
     "minMinor": 12
@@ -82,6 +82,13 @@
       "type": "boolean",
       "label": "Send colors to the lights",
       "description": "Turn on to send colors to approved controllers during playback and tests. Turn off for preview only. Analysis continues until you choose Stop sending and analysis. A manual firmware check can still contact the lights.",
+      "default": false,
+      "group": "Connection"
+    },
+    "signalStandby": {
+      "type": "boolean",
+      "label": "Signal standby when playback ends",
+      "description": "Tell compatible Hyperk controllers to return to standby on Stop or when sending ends. Otherwise they wait for the stream timeout. Leave off if another player shares the same computer.",
       "default": false,
       "group": "Connection"
     },
