@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "org.animejanai.theater-lighting",
   "name": "AnimeJaNai Theater Lighting",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "api": {
     "major": 1,
     "minMinor": 12
@@ -238,7 +238,7 @@
   "actions": {
     "follow": {
       "label": "Follow playback",
-      "description": "Resume analysis, retry setup after three failed attempts or end a light test early. During a test, the current video color returns if available. Enable Send colors to the lights for physical output."
+      "description": "Resume analysis, retry setup on the same player or end a light test early. After three setup failures, restarting the player also retries automatically. An explicit Stop stays in effect until you choose Follow playback or Start. Enable Send colors to the lights for physical output."
     },
     "stop": {
       "label": "Stop sending and analysis",

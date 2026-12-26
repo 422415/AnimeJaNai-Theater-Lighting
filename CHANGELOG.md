@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.4
+
+- Resume lighting automatically when the selected player restarts after three setup failures. Check for a replacement every two seconds without retrying the failed player. **Follow playback** still retries in the same player, and **Stop** prevents automatic recovery.
+
 ## 0.2.3
 
 - Keep the brightness of letterboxed and 4:3 video stable after seeks and black frames.

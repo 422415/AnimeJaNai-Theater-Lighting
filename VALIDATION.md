@@ -1,3 +1,11 @@
+# Theater Lighting 0.2.4 release
+
+Tested `theater-lighting-0.2.4.ajnaddon` with SHA-256 `4b7a78b9a600dc97820629d2743c858bd7bdd667565c9de669bf97da396831ab` using the AnimeJaNai 3.13.0 Windows addon host.
+
+- All 63 JavaScript tests passed. Three failed whole-frame reads suspended the affected player. Changing a different player or leaving the selected slot empty did not start new subscriptions. Replacing the selected player restored color and the normal output timer.
+- A sandboxed host test used the real scheduler and a simulated background analysis source. After three failures, the same worker stayed active while the old player was removed. It opened exactly one subscription and received a masked sample 1.37 seconds after a replacement was registered. The Stop and Follow checks also passed.
+- Physical output was disabled. This build was tested with simulated sources. The real video playback results below apply to 0.2.3.
+
 # Theater Lighting 0.2.3 release
 
 Tested `theater-lighting-0.2.3.ajnaddon` with SHA-256 `474bf35f9d51179eb45102a25e80676e747f628b9030b61e15dad0f67b9aed19`. Built with the official AnimeJaNai 3.13.0 Windows host and Javy 9.1.0.

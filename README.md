@@ -1,8 +1,8 @@
 # AnimeJaNai Theater Lighting
 
-Theater Lighting 0.2.3 uses the playing video to drive one or two Hyperk controllers. Both follow the same scene color. Each has a separate brightness balance.
+Theater Lighting 0.2.4 uses the playing video to drive one or two Hyperk controllers. Both follow the same scene color. Each has a separate brightness balance.
 
-[Download the 0.2.3 addon](https://github.com/422415/AnimeJaNai-Theater-Lighting/releases/download/v0.2.3/theater-lighting-0.2.3.ajnaddon) or [view release notes and checksums](https://github.com/422415/AnimeJaNai-Theater-Lighting/releases/tag/v0.2.3).
+[Download the 0.2.4 addon](https://github.com/422415/AnimeJaNai-Theater-Lighting/releases/download/v0.2.4/theater-lighting-0.2.4.ajnaddon) or [view release notes and checksums](https://github.com/422415/AnimeJaNai-Theater-Lighting/releases/tag/v0.2.4).
 
 ## Choose a playback mode
 
@@ -24,7 +24,7 @@ Use progressive, mono SDR video with GPU decoding. HDR, interlaced, stereo and s
 ## Install and connect
 
 1. Start with one or two Hyperk controllers using HTTP port 80 and 16-bit RGB DDP on UDP port 4048. The firmware must report `info.h16 = true` and an integer `info.leds.count` from 1 to 480. The intended hardware is QuinLED An-Penta-Plus with analog RGB+CCT lighting and custom Hyperk firmware.
-2. In Manager, open **Addons → Install addon** and select `theater-lighting-0.2.3.ajnaddon`. Keep saved data on upgrade. Grant observation, frame reading, character analysis, network and storage permissions. Storage lets the addon remember Stop across restarts.
+2. In Manager, open **Addons → Install addon** and select `theater-lighting-0.2.4.ajnaddon`. Keep saved data on upgrade. Grant observation, frame reading, character analysis, network and storage permissions. Storage lets the addon remember Stop across restarts.
 3. Under **Connection**, enter one hostname or IP address per light without a protocol or port. Click **Connect** once for each light to approve both services. Leave unused addresses empty. AJN pins approved IPs, so reconnect after an IP change or addon update. Choose **Start** after Connect to resume immediately. An active addon interrupted by an approval change can also resume when the next player opens.
 4. Select the source from the table. Save settings and play supported video. **Show color and light status** should show a frame ID and a changing preview. **Send colors to the lights** starts off on new installs.
 5. Check firmware, enable **Send colors to the lights**, save and choose **Follow playback**. Use the neutral test to compare both sides. Each test lasts five seconds from the first packet for that light. The addon continues following the video while testing and returns to the current scene afterward.
@@ -53,7 +53,7 @@ AJN supplies source-frame samples before upscaling, subtitles and OSD. In backgr
 
 When a video is replaced in the same player, the addon holds the current color while the sampler reopens. Seeks and new files fade from the displayed color. With flash suppression enabled, a cut that pauses on its first frame starts fading after half a second. The addon remembers established letterbox and pillarbox borders across seeks and black frames. Visible picture at the edges immediately reduces the crop.
 
-If setup fails, the addon retries after 3 seconds and again after 6 seconds. Three failures in a row stop automatic attempts so a failed model download cannot restart indefinitely. Read the host error in **Show color and light status**, correct the problem and choose **Follow playback** to try again. If the source is unsupported, check the playback table above. The addon never switches a selected background mask to whole-frame on its own.
+If setup fails, the addon retries after 3 seconds and again after 6 seconds. After three consecutive failures it stops opening the sampler on that player and checks the selected player slot every two seconds. This avoids restarting a failed model download repeatedly. Read the host error in **Show color and light status** and correct the problem. Restart the player to resume automatically, or choose **Follow playback** to retry in the same player. An explicit **Stop** stays in effect across player restarts. If the source is unsupported, check the playback table above. The addon keeps your selected color source.
 
 At **23–30 analysis samples per second** in whole-frame mode, the addon requests up to 40 captures per second from AJN. It analyzes frames at the selected rate and updates fades independently. This uses more capture capacity and avoids skipping every other read. Background masking keeps the host's 30-sample cap. The player, GPU and source video determine the actual rate.
 
@@ -67,14 +67,14 @@ node tools/build.mjs --host 'PATH/ajn-addon.exe' --compiler 'PATH/javy.exe'
 node tests/wasm.mjs --host 'PATH/ajn-addon.exe' --compiler 'PATH/javy.exe' --runtime 'PATH/wasmtime.exe'
 ```
 
-The build uses AJN's embedded SDK and writes `dist/theater-lighting-0.2.3.ajnaddon`. It refuses to overwrite a package or unrelated notices. If `dist` contains an earlier release, use `--output dist/0.2.3/theater-lighting-0.2.3.ajnaddon` and give the host probe the same path. Temporary files stay under `.work/`.
+The build uses AJN's embedded SDK and writes `dist/theater-lighting-0.2.4.ajnaddon`. It refuses to overwrite a package or unrelated notices. If `dist` contains an earlier release, use `--output dist/0.2.4/theater-lighting-0.2.4.ajnaddon` and give the host probe the same path. Temporary files stay under `.work/`.
 
 Rebuild checksums can differ. Published checksums identify the tested release files. The builder also copies the runtime notices alongside the package.
 
 With .NET 10, test the compiled addon through the real host and a deterministic frame producer:
 
 ```powershell
-dotnet run --project tests/host-probe -c Release '-p:AjnHostAssembly=ABSOLUTE/PATH/ajn-addon.dll' -- 'dist/theater-lighting-0.2.3.ajnaddon' 'PATH/wasmtime.exe' '.work/host-probe-data' 'PATH/ajn-addon.exe'
+dotnet run --project tests/host-probe -c Release '-p:AjnHostAssembly=ABSOLUTE/PATH/ajn-addon.dll' -- 'dist/theater-lighting-0.2.4.ajnaddon' 'PATH/wasmtime.exe' '.work/host-probe-data' 'PATH/ajn-addon.exe'
 ```
 
 This test contacts no lights and does not exercise GPU inference. See [VALIDATION.md](VALIDATION.md) for native playback results and remaining physical testing limits.

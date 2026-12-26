@@ -1,4 +1,4 @@
-# Theater Lighting 0.2.3 settings
+# Theater Lighting 0.2.4 settings
 
 Changes take effect after Save settings. Connect approves one light at a time. Keep saved data when updating and reconnect both controllers. Start the addon after Connect to resume immediately. If it was following before the connection changed, it can also resume when the next player opens. An explicit Stop stays in effect until you choose Follow playback or Start.
 
@@ -138,7 +138,7 @@ Default 2.2 · Range 1 to 3
 
 ### Follow playback
 
-Resume analysis, retry setup after three failed attempts or end a light test early. During a test, the current video color returns if available. Enable Send colors to the lights for physical output.
+Resume analysis, retry setup on the same player or end a light test early. After three setup failures, restarting the player also retries automatically. An explicit Stop stays in effect until you choose Follow playback or Start. Enable Send colors to the lights for physical output.
 
 ### Stop sending and analysis
 

@@ -387,7 +387,29 @@ test('a closed background stream releases the lights after 15 seconds even with 
     f.analysis={format:'unorm16le',foreground:1,width:f.width,height:f.height,stride:f.width*2};
     addon.tick(19000);assert.equal(addon.sample.epoch,'b');
 });
-test('repeated setup failures stop model requests until Follow and include host detail',()=>{
+test('three failed reads suspend only the selected player and a restart resumes automatically',()=>{
+    const h=host({playerNumber:2}),starts=[];
+    let players=[{playerId:'other'},{playerId:'old'}],interval;
+    h.ajn.timers.set=(_,ms)=>{interval=ms;};
+    h.ajn.timers.clear=()=>{interval=null;};
+    h.ajn.playerFrames.list=()=>players;
+    h.ajn.playerFrames.subscribe=id=>{starts.push(id);return {subscriptionId:id};};
+    h.ajn.playerFrames.read=id=>{
+        if(id==='old')throw Object.assign(new Error('No frames'),{code:'frame_unavailable'});
+        return sample('day').frame;
+    };
+    const addon=new TheaterAddon(h.ajn);
+    addon.tick(0);addon.tick(3000);addon.tick(9000);
+    assert.equal(interval,2000);assert(!addon.subscription);
+    // Replacing the timer resets host elapsedMs. Changes to another slot do not count.
+    players[0]={playerId:'unrelated'};addon.tick(2000);
+    players.pop();addon.tick(4000);
+    assert.deepEqual(starts,['old','old','old']);assert.equal(interval,2000);
+    players.push({playerId:'new'});addon.tick(6000);
+    assert.deepEqual(starts,['old','old','old','new']);assert(addon.color);assert.equal(interval,28);
+    addon.action('stop');assert.equal(interval,null);
+});
+test('repeated setup failures stop model requests on the same player until Follow and include host detail',()=>{
     const h=analysisHost(),addon=new TheaterAddon(h.ajn);
     h.state='idle';addon.tick(0);addon.tick(3000);h.message='Model transfer timed out';
     addon.tick(9000);addon.tick(120000);assert.equal(h.starts,3);assert(!addon.subscription);

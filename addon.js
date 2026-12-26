@@ -1,5 +1,6 @@
 /* Host lifecycle and Hyperk output. Color estimation is shared with the workbench. */
 const testColors = { neutral: [1, 1, 1], warm: [1, .22, .04], cool: [.06, .2, 1] };
+const playerCheckMs = 2000;
 const stockHelp = "On stock AJN 3.13.0, select whole-frame and use DirectML.";
 const analysisMessages = {
     idle: "Background analysis did not start.",
@@ -43,7 +44,9 @@ class TheaterAddon {
     startTimer() {
         // Masks have a strict 30 Hz host cap. Allow a full sample period at high rates.
         const { frameRate, colorSource } = this.settings;
-        const interval = colorSource === "background" && frameRate >= 23 ? Math.ceil(1000 / frameRate) : 28;
+        const waiting = this.setupFailures >= 3 && !this.test && !this.requests.length;
+        const interval = waiting ? playerCheckMs :
+            colorSource === "background" && frameRate >= 23 ? Math.ceil(1000 / frameRate) : 28;
         if (this.timerRunning && this.timerInterval === interval) return;
         this.timerInterval = interval;
         this.timerOrigin = this.now;
@@ -64,14 +67,17 @@ class TheaterAddon {
             if (!["player_closed", "subscription_not_found"].includes(error.code)) throw error;
         }
     }
-    release() {
+    release(retrying = false) {
         if (this.subscription) this.unsubscribe(this.subscription);
-        this.subscription = this.playerId = this.nativeStatus = null;
+        this.subscription = null;
+        if (!retrying) {
+            this.playerId = this.nativeStatus = null;
+            this.setupFailures = 0;
+        }
         this.clearScene();
         this.nextRead = this.nextDiscover = 0;
         this.rateWindow = this.pendingRate = this.lastFrame = null;
         this.closedSince = null;
-        this.setupFailures = 0;
         this.effectiveRate = this.settings.frameRate;
     }
     cancelRequests(light) {
@@ -289,17 +295,17 @@ class TheaterAddon {
         }
     }
     retrySource(reason) {
-        const failures = this.setupFailures + 1, status = this.nativeStatus;
-        this.release();
-        this.nativeStatus = status;
-        this.setupFailures = failures;
-        // Dropping the final subscription can restart the entire model download.
-        // Give the player time to notice, then stop after three consecutive failures.
-        const delay = failures === 2 ? 6 : 3;
+        // Keep the failed player's identity while releasing its sampler. Reopening
+        // that sampler can start the entire model download again.
+        this.release(true);
+        if (++this.setupFailures >= 3) {
+            this.nextDiscover = this.now + playerCheckMs / 1000;
+            this.message = reason + " Setup stopped after 3 failures. Restart the player or choose Follow playback to retry.";
+            return;
+        }
+        const delay = this.setupFailures * 3;
         this.nextDiscover = this.now + delay;
-        this.message = reason + (failures >= 3 ?
-            " Automatic retries stopped after 3 failures. Choose Follow playback to retry." :
-            " Retrying in " + delay + " seconds.");
+        this.message = reason + " Retrying in " + delay + " seconds.";
     }
     readObservation() {
         const masked = this.settings.colorSource === "background";
@@ -312,11 +318,19 @@ class TheaterAddon {
         if (this.now < this.nextRead) return null;
         if (this.now >= this.nextDiscover) {
             const players = this.sourceApi.list();
-            if (this.playerId && !players.some(p => p.playerId === this.playerId)) this.release();
+            if (this.subscription && !players.some(p => p.playerId === this.playerId)) this.release();
             this.nextDiscover = this.now + 1;
             if (!this.subscription) {
                 const p = players[this.settings.playerNumber - 1];
+                if (this.setupFailures >= 3 && (!p || p.playerId === this.playerId)) {
+                    this.nextDiscover = this.now + playerCheckMs / 1000;
+                    return null;
+                }
                 if (!p) { this.message = "Waiting for the selected AJN player."; return null; }
+                if (this.setupFailures && p.playerId !== this.playerId) {
+                    this.setupFailures = 0;
+                    this.message = "New player detected. Waiting for a video sample.";
+                }
                 this.playerId = p.playerId;
                 this.subscribe(this.effectiveRate);
                 this.subscribedAt = this.now;
@@ -419,7 +433,6 @@ class TheaterAddon {
         this.rateWindow = null;
     }
     followFrame() {
-        if (this.setupFailures >= 3) return;
         let observation;
         try {
             observation = this.readObservation();
@@ -517,7 +530,8 @@ class TheaterAddon {
                 this.invalidate(l, "waiting for video", 0);
             }
         }
-        if ((!this.following || this.setupFailures >= 3) && !this.test && !this.requests.length) this.stopTimer();
+        if (!this.following && !this.test && !this.requests.length) this.stopTimer();
+        else this.startTimer();
     }
     stop(disabled = false) {
         // Manager also reports "disabled" when replacing device approvals.

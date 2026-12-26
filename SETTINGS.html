@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Theater Lighting 0.2.3 settings</title>
+<title>Theater Lighting 0.2.4 settings</title>
 <style>
 :root{color-scheme:dark}
 body{margin:0;background:#12171e;color:#e2e8ef;font:16px/1.6 system-ui,sans-serif}
@@ -15,7 +15,7 @@ small{font-size:.89rem;color:#9db4cb}
 header{padding:4px 20px;background:#1b2530;border-radius:12px}
 </style>
 <main id="top">
-<small>AnimeJaNai addon · Version 0.2.3</small>
+<small>AnimeJaNai addon · Version 0.2.4</small>
 <h1>Theater Lighting settings</h1>
 <header><p>Changes take effect after Save settings. Connect approves one light at a time. Keep saved data when updating and reconnect both controllers. Start the addon after Connect to resume immediately. If it was following before the connection changed, it can also resume when the next player opens. An explicit Stop stays in effect until you choose Follow playback or Start.</p>
 <p>On Windows 3.13.0 with the native CUDA lighting patch, RTX 30 and newer GPUs can use either mode without TensorRT. Background needs the approved ONNX model. Whole-frame needs no model. Stock 3.13.0 supports DirectML whole-frame.</p>
@@ -78,7 +78,7 @@ header{padding:4px 20px;background:#1b2530;border-radius:12px}
 <a href="#top">Back to top</a></section>
 <section id="action-buttons"><h2>Action buttons</h2>
 <article><h3>Follow playback</h3>
-<p>Resume analysis, retry setup after three failed attempts or end a light test early. During a test, the current video color returns if available. Enable Send colors to the lights for physical output.</p></article>
+<p>Resume analysis, retry setup on the same player or end a light test early. After three setup failures, restarting the player also retries automatically. An explicit Stop stays in effect until you choose Follow playback or Start. Enable Send colors to the lights for physical output.</p></article>
 <article><h3>Stop sending and analysis</h3>
 <p>Stop analysis, color transmission and controller checks. The reviewed Hyperk firmware restores standby about 6.5 seconds after the last packet. Follow playback resumes tracking. Storage access lets the addon remember Stop after a restart.</p></article>
 <article><h3>Test neutral white for 5 seconds</h3>

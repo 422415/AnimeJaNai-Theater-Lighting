@@ -1,4 +1,4 @@
-AnimeJaNai Theater Lighting 0.2.3 - Third-party notices
+AnimeJaNai Theater Lighting 0.2.4 - Third-party notices
 
 Addon source: https://github.com/422415/AnimeJaNai-Theater-Lighting
 Copyright 2026 422415 and contributors. Licensed under CC BY-NC-SA 4.0.
